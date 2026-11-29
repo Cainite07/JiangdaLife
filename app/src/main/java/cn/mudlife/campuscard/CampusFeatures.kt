@@ -88,13 +88,17 @@ suspend fun SchoolApi.electricRules(): ElectricRules {
         Html.fromHtml(fee.clean("remark"), Html.FROM_HTML_MODE_LEGACY).toString().trim())
 }
 suspend fun SchoolApi.electricOptions(level: Int, fields: Map<String, String>): ElectricResult {
-    require(ElectricPolicy.validSelection(level, fields))
-    val query = level == ElectricPolicy.keys.size
-    val data = get("/charge/feeitem/getThirdData", fields + mapOf("feeitemid" to "408", "type" to if (query) "IEC" else "select", "level" to "$level"), form = true).getJSONObject("map")
+    val data = electricData(level, fields)
     val info = data.optJSONObject("showData")
     return ElectricResult(data.optJSONArray("data").objects().map { ElectricOption(it.clean("value"), it.clean("name")) }.filter { it.id.isNotBlank() },
         info?.keys()?.asSequence()?.map { it to info.clean(it) }?.toList().orEmpty(), data.clean("customPrice").takeIf { it.isNotBlank() },
         data.optBoolean("notPay"), SchoolApi.safeMessage(data.clean("tipinfo")),
         Money.parseYuan(data.clean("minMoney")), Money.parseYuan(data.clean("money")))
+}
+
+internal suspend fun SchoolApi.electricData(level: Int, fields: Map<String, String>): JSONObject {
+    require(ElectricPolicy.validSelection(level, fields))
+    val query = level == ElectricPolicy.keys.size
+    return get("/charge/feeitem/getThirdData", fields + mapOf("feeitemid" to "408", "type" to if (query) "IEC" else "select", "level" to "$level"), form = true).getJSONObject("map")
 }
 internal fun JSONObject.clean(key: String): String = if (isNull(key)) "" else optString(key).takeUnless { it == "null" }.orEmpty()

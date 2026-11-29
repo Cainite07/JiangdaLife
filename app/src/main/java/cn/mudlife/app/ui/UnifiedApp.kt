@@ -188,7 +188,6 @@ fun UnifiedApp(life: MainViewModel, campus: CampusViewModel) {
         if (campus.hasSession) when {
             page == "electric" -> campus.loadElectric()
             page == "recharge" -> campus.loadRechargeRules()
-            page.isEmpty() && tab == 2 -> campus.enterBills()
             (onCardPage || tab == 0 && page.isEmpty()) &&
                 System.currentTimeMillis() - campus.updatedAt > 60000 -> campus.refresh()
         }
@@ -247,7 +246,17 @@ fun UnifiedApp(life: MainViewModel, campus: CampusViewModel) {
     BackHandler(page.isNotEmpty() || tab != 0, onBack = back)
     val edgeRoot = page.isEmpty()
     Scaffold(
-        containerColor = AppColors.Background, snackbarHost = { SnackbarHost(snackbar) }, bottomBar = {
+        containerColor = AppColors.Background,
+        snackbarHost = {
+            SnackbarHost(snackbar) { data ->
+                if (data.visuals.message == PaymentPolicy.message(PaymentState.PAID)) {
+                    PaymentConfirmationNotice(data.visuals.message)
+                } else {
+                    Snackbar(data)
+                }
+            }
+        },
+        bottomBar = {
             if (page.isEmpty() && !life.isShowering) {
                 CampusNavigationBar(tab, life.updateInfo != null) { tab = it }
             }
@@ -289,7 +298,8 @@ fun UnifiedApp(life: MainViewModel, campus: CampusViewModel) {
                     else if (page == "electric") ElectricPage(campus) { dorm, quantity, fen ->
                         if (campus.session.pendingCheckout.isNotBlank()) pending = true
                         else school.launch(Intent(activity, SchoolActivity::class.java).putExtra("mode", "electric")
-                            .putExtra("dorm", dorm.toJson().toString()).putExtra("quantity", quantity).putExtra("fen", fen))
+                            .putExtra("dorm", dorm.toJson().toString()).putExtra("quantity", quantity).putExtra("fen", fen)
+                            .putExtra("notice", campus.electricRules?.notice.orEmpty()))
                     } else RechargePage(campus) { fen, target ->
                         val card = campus.currentCard
                         if (campus.session.pendingCheckout.isNotBlank()) pending = true
@@ -542,7 +552,7 @@ fun UnifiedApp(life: MainViewModel, campus: CampusViewModel) {
                 action = checkUpdate
             )
             SettingsDivider()
-            val version = BuildConfig.VERSION_NAME.removeSuffix("-refresh-preview").withVersionPrefix()
+            val version = BuildConfig.VERSION_NAME.withVersionPrefix()
             SettingsRow("当前版本", Icons.Outlined.Info, version + if (BuildConfig.DEBUG) " · 预览版" else "")
         }
     }
@@ -561,6 +571,32 @@ fun UnifiedApp(life: MainViewModel, campus: CampusViewModel) {
         Icon(icon, null, Modifier.size(21.dp), tint = AppColors.TextPrimary)
         Text(title, Modifier.weight(1f).padding(start = 14.dp, end = 8.dp), fontSize = 15.sp)
         Switch(checked = checked, onCheckedChange = null)
+    }
+}
+
+@Composable
+private fun PaymentConfirmationNotice(message: String) {
+    Surface(
+        modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp).widthIn(max = 420.dp),
+        shape = RoundedCornerShape(18.dp),
+        color = AppColors.Card,
+        contentColor = AppColors.TextPrimary,
+        border = BorderStroke(1.dp, AppColors.Border),
+        shadowElevation = 4.dp
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 11.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Surface(shape = CircleShape, color = AppColors.Success.copy(alpha = .14f)) {
+                Box(Modifier.size(28.dp), contentAlignment = Alignment.Center) {
+                    Icon(Icons.Outlined.Check, contentDescription = null, modifier = Modifier.size(17.dp),
+                        tint = AppColors.Success)
+                }
+            }
+            Text(message, modifier = Modifier.weight(1f), fontSize = 14.sp, fontWeight = FontWeight.Medium)
+        }
     }
 }
 

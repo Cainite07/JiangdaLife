@@ -4,6 +4,7 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.ExperimentalMaterialApi
 import androidx.compose.material.pullrefresh.*
@@ -37,6 +38,8 @@ import cn.mudlife.app.ui.theme.AppColors
 import cn.mudlife.app.utils.HapticHelper
 import cn.mudlife.app.utils.PrefsHelper
 import cn.mudlife.campuscard.*
+import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.launch
 import java.time.LocalDate
 import java.time.YearMonth
 
@@ -46,34 +49,42 @@ import java.time.YearMonth
     val context = LocalContext.current
     val tap = { HapticHelper.tick(context) }
     // Preserve the month stored by the previous combined statement.
-    val owner = campus.currentCard?.account.orEmpty() + "|"
+    val owner = (campus.currentCard?.account ?: campus.session.paymentAccount) + "|"
     val legacyOwner = owner + if (PrefsHelper.isLoggedIn) PrefsHelper.telephone else ""
     var period by remember(owner, legacyOwner) { mutableStateOf(campus.session.unifiedPeriod(owner)
         .ifBlank { campus.session.unifiedPeriod(legacyOwner) }.ifBlank { (campus.billMonth ?: YearMonth.now()).toString() }) }
     val month = remember(period) { BillPeriodPolicy.restore(period) }
-    val deviceOwner = PrefsHelper.userId
+    val deviceOwner = PrefsHelper.userId.ifBlank { PrefsHelper.telephone }
     var category by rememberSaveable(owner, deviceOwner, period) { mutableStateOf(CampusBillCategory.ALL) }
     var selectedDay by rememberSaveable(owner, deviceOwner, period) { mutableStateOf<Int?>(null) }
     var categoryMenu by remember { mutableStateOf(false) }
     var balanceOpen by rememberSaveable { mutableStateOf(false) }
     var monthMenu by remember { mutableStateOf(false) }
     var detail by remember(campus.currentCard?.account) { mutableStateOf<Bill?>(null) }
-    var limit by remember(period, category, selectedDay, owner, deviceOwner) { mutableIntStateOf(50) }
+    var limit by rememberSaveable(period, category, selectedDay, owner, deviceOwner) { mutableIntStateOf(50) }
     val devices = life.deviceBills
     val deviceMonth = month ?: YearMonth.now()
-    LaunchedEffect(deviceMonth, lifeLoggedIn) {
-        devices.attach(context)
-        devices.load(deviceMonth)
+    LaunchedEffect(month, owner, campus.hasSession, campus.needsLogin, campus.billRefreshRevision) {
+        campus.enterBills(month)
     }
-    val earliestSchoolMonth = remember(campus.allBills) { BillLedger.months(campus.allBills).minOrNull() }
-    LaunchedEffect(lifeLoggedIn, earliestSchoolMonth) {
+    LaunchedEffect(deviceOwner, lifeLoggedIn, devices.refreshRevision) {
         if (lifeLoggedIn) {
             devices.attach(context)
+            devices.loadDirty()
+        }
+    }
+    val schoolRecords = campus.allBills
+    val deviceMonths = devices.records
+    val deviceRecords = remember(lifeLoggedIn, deviceMonths) { if (lifeLoggedIn) deviceMonths.values.flatten() else emptyList() }
+    val earliestSchoolMonth = remember(schoolRecords) { BillLedger.months(schoolRecords).minOrNull() }
+    LaunchedEffect(deviceMonth, deviceOwner, lifeLoggedIn, earliestSchoolMonth) {
+        if (lifeLoggedIn) {
+            devices.attach(context)
+            devices.load(deviceMonth)?.join()
             devices.syncHistory(earliestSchoolMonth)
         }
     }
-    val deviceRecords = if (lifeLoggedIn) devices.records.values.flatten() else emptyList()
-    val combined = remember(campus.allBills, deviceRecords) { DeviceExpenses.merge(campus.allBills, deviceRecords) }
+    val combined = remember(schoolRecords, deviceRecords) { DeviceExpenses.merge(schoolRecords, deviceRecords) }
     val monthRows = remember(combined, month) { CampusBillLedger.select(combined, month) }
     val selectedDate = month?.let { m -> selectedDay?.takeIf(m::isValidDay)?.let { m.atDay(it).toString() } }
     val rows = remember(monthRows, category, selectedDate) {
@@ -86,8 +97,8 @@ import java.time.YearMonth
     val months = remember(combined, month) { (BillLedger.months(combined) + listOfNotNull(month)).distinct().sortedDescending() }
     val devicesComplete = !lifeLoggedIn || if (month == null) devices.historyComplete &&
         months.all { it >= devices.historyStart!! && devices.monthComplete(it) } else devices.monthComplete(month)
-    val complete = (!campus.hasSession || campus.billsComplete) && devicesComplete
-    val previousComplete = month != null && (!campus.hasSession || campus.billsComplete) &&
+    val complete = (!campus.hasSession || campus.billMonthComplete(month)) && devicesComplete
+    val previousComplete = month != null && (!campus.hasSession || campus.billMonthComplete(month.minusMonths(1))) &&
         (!lifeLoggedIn || devices.monthComplete(month.minusMonths(1)))
     val today = LocalDate.now()
     val report = remember(month, combined, complete, previousComplete, today) {
@@ -103,16 +114,32 @@ import java.time.YearMonth
         monthMenu = false
     }
     var expandedWater by rememberSaveable(owner, period, PrefsHelper.userId) { mutableStateOf(emptyList<String>()) }
-    val refreshing = campus.billSyncBusy || campus.busy || deviceMonth in devices.foregroundLoading
-    val pull = rememberPullRefreshState(refreshing, {
-        if (campus.needsLogin && !lifeLoggedIn) schoolLogin() else {
-            if (campus.hasSession && !campus.needsLogin) { campus.refresh(); campus.refreshBills() }
-            devices.load(deviceMonth, force = true)
+    var manualRefreshing by remember(owner, deviceOwner, period) { mutableStateOf(false) }
+    var showDeviceError by remember(owner, deviceOwner, period) { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val hasCache = (campus.hasSession && campus.hasBillCache(month)) ||
+        (lifeLoggedIn && if (month == null) deviceMonths.isNotEmpty() else deviceMonth in deviceMonths)
+    val firstLoad = !hasCache && (campus.billBusy || campus.hasSession && campus.busy ||
+        lifeLoggedIn && deviceMonth in devices.foregroundLoading)
+    val refresh: () -> Unit = {
+        if (campus.needsLogin && !lifeLoggedIn) schoolLogin()
+        else if (!manualRefreshing) {
+            manualRefreshing = true
+            showDeviceError = true
+            scope.launch {
+                try {
+                    listOfNotNull(campus.refreshBills(month), if (lifeLoggedIn) devices.load(deviceMonth, force = true) else null).joinAll()
+                } finally {
+                    manualRefreshing = false
+                }
+            }
         }
-    })
+    }
+    val pull = rememberPullRefreshState(manualRefreshing, refresh)
+    val listState = key(owner, deviceOwner, period) { rememberLazyListState() }
     val direction = LocalLayoutDirection.current
     Box(Modifier.fillMaxSize().pullRefresh(pull)) {
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(
+        LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = PaddingValues(
             start = 22.dp + pageInsets.calculateStartPadding(direction), end = 22.dp + pageInsets.calculateEndPadding(direction),
             top = pageInsets.calculateTopPadding(), bottom = 24.dp + pageInsets.calculateBottomPadding())) {
             item(key = "title") {
@@ -161,10 +188,10 @@ import java.time.YearMonth
                         Text(allExpense?.let { "¥ ${Money.yuan(it)}" } ?: "— —", color = AppColors.TextPrimary,
                             fontSize = 28.sp, modifier = Modifier.padding(bottom = 8.dp))
                     }
-                    if (campus.billError != null) TextButton(onClick = { tap(); if (campus.needsLogin) schoolLogin() else campus.refreshBills() }) {
+                    if (campus.billError != null) TextButton(onClick = { tap(); if (campus.needsLogin) schoolLogin() else refresh() }) {
                         Text(if (campus.needsLogin) "学校登录已过期，重新登录" else "同步失败，点击重试", fontSize = 12.sp)
                     }
-                    if (lifeLoggedIn && deviceMonth in devices.errors) TextButton(onClick = { tap(); devices.load(deviceMonth, force = true) }) {
+                    if (lifeLoggedIn && deviceMonth in devices.errors && (showDeviceError || deviceMonth !in deviceMonths)) TextButton(onClick = { tap(); refresh() }) {
                         Text(devices.errors.getValue(deviceMonth), fontSize = 12.sp)
                     }
                 }
@@ -216,7 +243,10 @@ import java.time.YearMonth
                     }
                 }
                 if (displayRows.size > limit) item { TextButton(onClick = { tap(); limit += 50 }, modifier = Modifier.fillMaxWidth()) { Text("加载更多") } }
-                if (rows.isEmpty() && !refreshing) item {
+                if (firstLoad && rows.isEmpty()) item {
+                    LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 24.dp))
+                }
+                if (rows.isEmpty() && !firstLoad && !manualRefreshing) item {
                     val periodLabel = if (month == null) "" else "这个月份"
                     val categoryLabel = if (category == CampusBillCategory.ALL) "" else category.label
                     Text(
@@ -225,7 +255,7 @@ import java.time.YearMonth
                 }
             }
         }
-        PullRefreshIndicator(refreshing, pull, Modifier.align(Alignment.TopCenter).padding(top = pageInsets.calculateTopPadding()),
+        PullRefreshIndicator(manualRefreshing, pull, Modifier.align(Alignment.TopCenter).padding(top = pageInsets.calculateTopPadding()),
             backgroundColor = AppColors.Card)
     }
     if (balanceOpen && hasBills) {

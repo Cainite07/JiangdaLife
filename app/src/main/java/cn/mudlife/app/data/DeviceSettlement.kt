@@ -8,7 +8,8 @@ import java.time.Instant
 import java.time.YearMonth
 import java.time.ZoneId
 
-internal suspend fun queryDeviceSettlement(orderNo: String, projectId: String?, startTime: Long): Double? {
+internal suspend fun queryDeviceSettlement(orderNo: String, projectId: String?, startTime: Long,
+    onBilled: (YearMonth) -> Unit): Double? {
     if (orderNo.isBlank()) return null
     val accountId = NetworkModule.authFields(overrideProjectId = projectId)["accountId"]
         ?.takeIf(String::isNotBlank) ?: return null
@@ -18,7 +19,8 @@ internal suspend fun queryDeviceSettlement(orderNo: String, projectId: String?, 
             NetworkModule.apiService.getBillListSafe(
                 month.toString(), projectId = projectId, accountId = accountId
             ).takeIf { it.success }?.data.orEmpty()
-        }
+        },
+        onBilled = onBilled
     )
 }
 
@@ -27,7 +29,8 @@ internal suspend fun queryDeviceSettlement(
     startTime: Long,
     currentMonth: YearMonth,
     load: suspend (YearMonth) -> List<cn.mudlife.app.model.BillItem>,
-    pause: suspend (Long) -> Unit = { delay(it) }
+    pause: suspend (Long) -> Unit = { delay(it) },
+    onBilled: (YearMonth) -> Unit = {}
 ): Double? {
     if (orderNo.isBlank()) return null
     val zone = ZoneId.of("Asia/Shanghai")
@@ -46,7 +49,10 @@ internal suspend fun queryDeviceSettlement(
             } catch (_: Exception) {
                 null
             }
-            if (amount != null && amount.isFinite() && amount > 0) return amount
+            if (amount != null && amount.isFinite() && amount > 0) {
+                onBilled(month)
+                return amount
+            }
         }
         if (attempt < 5) pause((attempt + 1L) * 2_000L)
     }

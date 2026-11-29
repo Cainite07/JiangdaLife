@@ -93,7 +93,7 @@ class DeviceBillStoreTest {
         val disk = Disk()
         store(this, disk, targets = { projects.take(1) }) { month, _ -> listOf(bill(month)) }.syncHistory(start)!!.join()
         val vm = store(this, disk) { month, _ -> listOf(bill(month)) }
-        vm.load(end)!!.join()
+        vm.load(end, force = true)!!.join()
         assertFalse(vm.historyComplete)
         assertEquals(1, vm.historyDone)
         vm.syncHistory()!!.join(); assertTrue(vm.historyComplete)
@@ -127,14 +127,16 @@ class DeviceBillStoreTest {
         assertEquals("new-owner", vm.records[end]!!.single().order)
     }
 
-    @Test fun failedRefreshKeepsSavedRecordsAndDoesNotClaimComplete() = runBlocking {
+    @Test fun failedManualRefreshKeepsSavedCoverageAndRemainsRetryable() = runBlocking {
         val disk = Disk(); var fail = false; var calls = 0
         val vm = store(this, disk) { month, _ -> calls++; if (fail) error("offline") else listOf(bill(month)) }
         vm.load(end)!!.join(); val saved = vm.records[end]
         fail = true; vm.load(end, force = true)!!.join()
-        assertEquals(saved, vm.records[end]); assertTrue(end in vm.errors); assertFalse(vm.monthComplete(end))
-        val failedCalls = calls; fail = false; vm.load(end)!!.join()
-        assertTrue(calls > failedCalls); assertTrue(vm.monthComplete(end))
+        assertEquals(saved, vm.records[end]); assertTrue(end in vm.errors); assertTrue(vm.monthComplete(end))
+        val failedCalls = calls
+        assertNull(vm.load(end)); assertEquals(failedCalls, calls)
+        fail = false; vm.load(end, force = true)!!.join()
+        assertTrue(calls > failedCalls); assertFalse(end in vm.errors)
     }
 
     @Test fun automaticHistoryCovers27MonthsAndExtendsWithoutForegroundSpinner() = runBlocking {
@@ -153,8 +155,11 @@ class DeviceBillStoreTest {
         assertEquals(listOf(YearMonth.of(2025, 2), YearMonth.of(2025, 1), YearMonth.of(2024, 12)),
             DeviceHistory.months(YearMonth.of(2024, 12), YearMonth.of(2025, 2)))
         assertEquals(27, DeviceHistory.months(YearMonth.of(2024, 9), YearMonth.of(2026, 11)).size)
-        assertTrue(DeviceHistory.fresh(start, end, clock, clock + 60_001))
-        assertFalse(DeviceHistory.fresh(end, end, clock, clock + 60_001))
-        assertFalse(DeviceHistory.fresh(start, end, clock, clock + 31L * 24 * 60 * 60 * 1000))
+        assertTrue(billMonthIsFresh(end, end, clock, clock + 299_999))
+        assertFalse(billMonthIsFresh(end, end, clock, clock + 300_000))
+        assertTrue(billMonthIsFresh(end.minusMonths(1), end, clock, clock + 86_399_999))
+        assertFalse(billMonthIsFresh(end.minusMonths(1), end, clock, clock + 86_400_000))
+        assertTrue(billMonthIsFresh(start, end, clock, clock + 31L * 24 * 60 * 60 * 1000))
+        assertFalse(billMonthIsFresh(start, end, 0, clock))
     }
 }

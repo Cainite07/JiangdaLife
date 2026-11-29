@@ -78,6 +78,9 @@ class SchoolActivity : ComponentActivity() {
     private var electric = false
     private var electricDorm: Dorm? = null
     private var quantity = ""
+    private var electricQuote: JSONObject? = null
+    private var electricReview by mutableStateOf(false)
+    private var electricNotice = ""
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
@@ -98,6 +101,7 @@ class SchoolActivity : ComponentActivity() {
         payment = electric || intent.getStringExtra("mode") == "payment"
         electricDorm = runCatching { Dorm.parse(JSONObject(intent.getStringExtra("dorm").orEmpty())) }.getOrNull()
         quantity = intent.getStringExtra("quantity").orEmpty()
+        electricNotice = intent.getStringExtra("notice").orEmpty()
         fen = intent.getLongExtra("fen", 0)
         if (fen <= 0 && session.pendingCheckout.isNotBlank()) fen = session.pendingFen
         if (cardLogin) recovery = CardLoginRecovery(state?.getBoolean("cardAutomaticRecovery") == true)
@@ -138,13 +142,16 @@ class SchoolActivity : ComponentActivity() {
                         }
                     } else {
                         AndroidView(factory = { browser }, modifier = Modifier.size(1.dp).alpha(0f))
-                        Column(Modifier.fillMaxWidth().padding(24.dp)) {
+                        if (electricReview && !failure) {
+                            electricDorm?.let { dorm ->
+                                ElectricRechargeReview(dorm, quantity, fen, electricNotice, ::submitElectric)
+                            }
+                        } else Column(Modifier.fillMaxWidth().padding(24.dp)) {
                             if (fen > 0) Text("¥ ${Money.yuan(fen)}", fontSize = 32.sp, modifier = Modifier.padding(top = 30.dp, bottom = 20.dp))
                             Text(stage, fontSize = 15.sp, lineHeight = 25.sp)
                             if (!failure && (!handedToWechat || reconciling)) LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 22.dp))
                             if (failure || handedToWechat) Button(onClick = ::close, modifier = Modifier.padding(top = 24.dp)) { Text("返回卡包核对余额") }
                             if (handedToWechat && !paymentConfirmed && !reconciling) TextButton(onClick = ::reconcilePayment) { Text("再次核对支付结果") }
-                            Text("跳转不代表到账，最终付款由你在微信中确认。", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, lineHeight = 21.sp, modifier = Modifier.padding(top = 24.dp))
                         }
                     }
                 }
@@ -159,7 +166,7 @@ class SchoolActivity : ComponentActivity() {
             Navigation.checkout(session.pendingCheckout) -> { creationStarted = true; browser.loadUrl(session.pendingCheckout) }
             session.pendingCheckout.isNotBlank() || creationStarted -> fail("上次充值的状态尚不确定，已停止重复创建订单。请先核对学校充值记录。")
             electric && electricDorm != null && fen > 0 && session.hasSession && quantity.matches(Regex("[0-9]{1,5}(\\.[0-9]{1,2})?")) -> prepareElectric()
-            fen <= 0 || account.isBlank() || !session.hasSession -> fail("充值信息不完整，请返回卡包重新确认")
+            electric || fen <= 0 || account.isBlank() || !session.hasSession -> fail("充值信息不完整，请返回卡包重新确认")
             else -> prepareRecharge()
         }
     }
@@ -445,21 +452,52 @@ class SchoolActivity : ComponentActivity() {
 
     private fun prepareElectric() {
         stage = if (creationStarted) "正在恢复原电费订单…" else "正在核对宿舍和电费金额…"
+        if (!creationStarted) {
+            val dorm = requireNotNull(electricDorm)
+            lifecycleScope.launch {
+                try {
+                    val data = SchoolApi(session).electricData(ElectricPolicy.keys.size, dorm.fields())
+                    val message = data.clean("tipinfo")
+                    when {
+                        message.isNotBlank() -> fail("${SchoolApi.safeMessage(message)}。尚未创建订单。")
+                        data.optBoolean("notPay") -> fail("学校返回该宿舍暂不可充值，尚未创建订单。")
+                        data.optBoolean("reconfirm") || (data.optJSONArray("paidData")?.length() ?: 0) > 0 ->
+                            fail("学校要求在缴费页核对额外信息，尚未创建订单。请使用学校缴费入口。")
+                        data.optJSONObject("data")?.length()?.let { it > 0 } != true ->
+                            fail("学校未返回该宿舍的缴费信息，尚未创建订单。")
+                        else -> {
+                            electricQuote = data
+                            electricTick()
+                        }
+                    }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (_: LoginExpired) {
+                    fail("学校登录已过期，请返回重新登录。尚未创建订单。")
+                } catch (_: Exception) {
+                    fail("暂时无法查询学校的宿舍缴费信息，尚未创建订单。")
+                }
+            }
+        }
         val destination = SchoolApi.ORIGIN + "/charge/feeitem/toAppitem?feeitemid=408&synAccessSource=h5&synjones-auth=" + Uri.encode("bearer " + session.token)
         val html = "<!doctype html><meta charset=utf-8><script>sessionStorage.setItem('access_token',${quote(session.token)});sessionStorage.setItem('token_type','bearer');sessionStorage.setItem('agentType','h5');sessionStorage.removeItem('orderid');location.replace(${quote(destination)});</script>"
         browser.loadDataWithBaseURL(SchoolApi.ORIGIN + "/", html, "text/html", "UTF-8", null)
     }
     private fun electricTick() {
-        if (failure || handedToWechat || !active || isFinishing || isDestroyed || payStarted) return
+        if (failure || handedToWechat || !active || isFinishing || isDestroyed || payStarted || electricReview) return
         if (Uri.parse(browser.url).host != "ykt.ujs.edu.cn" || Uri.parse(browser.url).path?.startsWith("/charge-app") != true) return
+        handler.removeCallbacksAndMessages(null)
         if (++checks > 120) { fail(if (creationStarted) "电费订单状态待核对，已保留记录，请勿重复下单" else "电费服务准备超时，尚未创建订单"); return }
         val d = electricDorm
         val savedOrder = session.pendingOrderId
         val fields = JSONObject(d?.fields() ?: emptyMap<String, String>()).put("feeitemid", "408").put("type", "IEC").put("level", 4)
-        val options = d?.let { listOf(it.campus, it.region, it.building, it.room).map { o -> JSONObject().put("name", o.name).put("value", o.id) } }.orEmpty()
+        val roomTitle = d?.title?.replace(" · ", " ").orEmpty()
+        val data = electricQuote?.optJSONObject("data")?.toString()
         val expression = """
-            (()=>{const q=[document.querySelector('#app')?.__vue__];let p,c;while(q.length){const v=q.shift();if(!v)continue;if(typeof v.placeOrder==='function'&&v.batteryParams)p=v;if(typeof v.toPay==='function'&&Array.isArray(v.pay)&&v.orders)c=v;q.push(...(v.${'$'}children||[]))}
-            if(c){const id=String(c.orderid||sessionStorage.getItem('orderid')||'');if(!id)return {state:'wait'};
+            (()=>{if(location.origin!==${quote(SchoolApi.ORIGIN)})return {state:'mismatch'};
+            const q=[document.querySelector('#app')?.__vue__];let p,c;while(q.length){const v=q.shift();if(!v)continue;if(typeof v.placeOrder==='function'&&v.batteryParams)p=v;if(typeof v.toPay==='function'&&Array.isArray(v.pay)&&v.orders)c=v;q.push(...(v.${'$'}children||[]))}
+            if(c){if(!${creationStarted})return {state:'mismatch'};
+              const id=String(c.orderid||sessionStorage.getItem('orderid')||'');if(!id)return {state:'wait'};
               if(${quote(savedOrder)}&&id!==${quote(savedOrder)})return {state:'mismatch'};
               if(!c.orders||!c.orders.orderid&&!c.orders.tranamt)return {state:'wait'};
               if(Number(c.orders.status)===1)return {state:'paid',id};
@@ -468,33 +506,49 @@ class SchoolActivity : ComponentActivity() {
               if(!c.payment||c.payment.payid!==methods[0].payid){c.change(methods[0].payid,methods[0].name);return {state:'wait',id}}return {state:'cashier',id};}
             if(${quote(savedOrder)}){const root=document.querySelector('#app')?.__vue__;if(!root?.${'$'}router)return {state:'wait'};if(!window.__mudResume){window.__mudResume=true;sessionStorage.setItem('orderid',${quote(savedOrder)});root.${'$'}router.replace({name:'confirmPay'})}return {state:'wait'}}
             if(${creationStarted}){const id=sessionStorage.getItem('orderid')||'';return {state:'wait',id}}
-            if(!p||String(p.feeitem?.feeitemid)!=='408'||!p.isEleric?.default||p.isBtnLoading)return {state:'wait'};
-            if(!window.__mudPrepare){const fields=$fields;const opts=${options.joinToString(prefix = "[", postfix = "]")};
-              const campuses=p.aboutEleric?.data1;
-              if(!Array.isArray(campuses)||!campuses.length)return {state:'wait'};
-              if(!campuses.some(o=>String(o.value)===fields.campus&&String(o.name).trim()===opts[0]?.name))return {state:'mismatch'};
-              window.__mudPrepare='waiting';
-              p.batteryParams={...fields};p.aboutEleric.total=['campus','building','floor','room'].map((code,i)=>({code,level:i+1,name:['校区','区域','楼栋','房间'][i]}));
-              opts.forEach((o,i)=>p.${'$'}set(p.aboutEleric,'data'+(i+1),[o]));
-              p.getBatteryData(fields).then(()=>{if(p.notPay||!p.third_party||!p.aboutEleric.electricInfo){window.__mudPrepare='blocked';return}p.getEnterCount(${quote(quantity)});window.__mudPrepare='ready'}).catch(()=>window.__mudPrepare='blocked');return {state:'wait'}}
-            if(window.__mudPrepare==='blocked')return {state:'blocked'};if(window.__mudPrepare!=='ready')return {state:'wait'};
-            if(Number(p.paytotal.number).toFixed(2)!==${quote(Money.yuan(fen))}||p.notPay)return {state:'mismatch'};
-            if((p.feeitem.maxmoney&&Number(p.paytotal.number)>Number(p.feeitem.maxmoney))||(p.aboutEleric.minMoney&&Number(p.paytotal.number)<Number(p.aboutEleric.minMoney)))return {state:'mismatch'};
+            const payload=JSON.parse(${quote(data ?: "null")});
+            if(!payload||!p||String(p.feeitem?.feeitemid)!=='408'||!p.isEleric?.default||p.isBtnLoading)return {state:'wait'};
+            const priceOverride=${quote(electricQuote?.clean("customPrice").orEmpty())};
+            const schoolPrice=p.feeitem.price;
+            const minimum=${quote(electricQuote?.clean("minMoney").orEmpty())};
+            const fixed=${quote(electricQuote?.clean("money").orEmpty())};
+            const expected=${quote(Money.yuan(fen))};
+            const qty=${quote(quantity)};
+            const amountMatches=()=> {
+              p.${'$'}set(p.isEleric,'unitPrice',priceOverride||schoolPrice);
+              p.getEnterCount(qty);
+              const amount=Number(p.paytotal.number);
+              return amount.toFixed(2)===expected&&(!fixed||Number(fixed)===0||Number(fixed)===amount)
+                &&(!minimum||amount>=Number(minimum))
+                &&(!p.feeitem.retain_money||amount>=Number(p.feeitem.retain_money))
+                &&(!p.feeitem.maxmoney||amount<=Number(p.feeitem.maxmoney));
+            };
+            if(!amountMatches())return {state:'mismatch'};
+            window.__mudSubmitElectric=()=>{
+              if(p._isDestroyed||p.isBtnLoading||!amountMatches())return false;
+              p.batteryParams=$fields;
+              p.third_party=JSON.stringify({...payload,myCustomInfo:'房间：'+${quote(roomTitle)}});
+              p.${'$'}set(p.aboutEleric,'minMoney',minimum);
+              p.notPay=false;
+              p.paidData=null;
+              p.choosePaidVal=[];
+              p.alertData={};
+              p.isNotice=true;
+              p.placeOrder();
+              return true;
+            };
             return {state:'ready'};})()
         """.trimIndent()
         browser.evaluateJavascript(expression) { raw ->
-            if (failure || handedToWechat || !active || isFinishing || isDestroyed || payStarted) return@evaluateJavascript
+            if (failure || handedToWechat || !active || isFinishing || isDestroyed || payStarted || electricReview) return@evaluateJavascript
             val r = runCatching { JSONObject(raw) }.getOrNull()
             val id = r?.optString("id").orEmpty()
             if (id.isNotBlank() && id.matches(Regex("[A-Za-z0-9_-]{1,200}"))) { session.recordPaymentRoute("electric", id) }
             when (r?.optString("state")) {
                 "wait" -> handler.postDelayed(::electricTick, 500)
                 "ready" -> {
-                    if (!session.beginPayment(account, "electric", fen)) { fail("无法保存当前账户的订单，请先核对已有订单"); return@evaluateJavascript }
-                    creationStarted = true
-                    stage = "正在创建电费订单，请勿重复操作…"
-                    browser.evaluateJavascript("(()=>{const q=[document.querySelector('#app')?.__vue__];while(q.length){const v=q.shift();if(!v)continue;if(typeof v.placeOrder==='function'&&v.batteryParams){if(v.isBtnLoading)return false;v.isNotice=true;v.placeOrder();return true}q.push(...(v.${'$'}children||[]))}return false})()", null)
-                    handler.postDelayed(::electricTick, 500)
+                    electricReview = true
+                    handler.removeCallbacksAndMessages(null)
                 }
                 "cashier" -> {
                     payStarted = true; stage = "正在打开微信，请核对宿舍和金额…"
@@ -502,6 +556,27 @@ class SchoolActivity : ComponentActivity() {
                 }
                 "paid" -> { handedToWechat = true; reconcilePayment() }
                 else -> fail("学校返回的宿舍、金额或支付方式需要重新核对，已停止提交")
+            }
+        }
+    }
+
+    private fun submitElectric() {
+        if (!electricReview || failure || creationStarted || !active) return
+        if (!session.beginPayment(account, "electric", fen)) {
+            fail("无法保存当前账户的订单，请先核对已有订单")
+            return
+        }
+        electricReview = false
+        creationStarted = true
+        checks = 0
+        stage = "正在创建电费订单，请勿重复操作…"
+        browser.evaluateJavascript("location.origin===${quote(SchoolApi.ORIGIN)}&&typeof window.__mudSubmitElectric==='function'&&window.__mudSubmitElectric()") { result ->
+            if (result == "false") {
+                if (session.ownsPendingPayment && account == session.paymentAccount && session.pendingKind == "electric" &&
+                    session.pendingOrderId.isBlank() && session.pendingFen == fen) session.clearPending()
+                fail("宿舍或金额需要重新核对，尚未创建订单。")
+            } else if (!failure) {
+                handler.postDelayed(::electricTick, 500)
             }
         }
     }

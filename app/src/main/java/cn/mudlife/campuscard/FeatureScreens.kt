@@ -190,8 +190,6 @@ import java.time.YearMonth
 @Composable internal fun ElectricPage(vm: CampusViewModel, pay: (Dorm, String, Long) -> Unit) {
     var picker by remember { mutableIntStateOf(-1) }
     var quantity by rememberSaveable { mutableStateOf("") }
-    var confirming by remember { mutableStateOf(false) }
-    var accepted by remember { mutableStateOf(false) }
     val levels = listOf("校区", "区域", "楼栋", "房间")
     val result = vm.electricResult; val rules = vm.electricRules; val dorm = vm.dorm
     val price = result?.price ?: rules?.price.orEmpty()
@@ -211,7 +209,8 @@ import java.time.YearMonth
             }
             Paper {
                 levels.forEachIndexed { i, title ->
-                    Row(Modifier.fillMaxWidth().clickable(enabled = !vm.electricBusy && vm.electricOptions[i].isNotEmpty()) { picker = i }.padding(vertical = 15.dp), verticalAlignment = Alignment.CenterVertically) {
+                    val canPick = !vm.electricBusy && (vm.electricOptions[i].isNotEmpty() || i > 0 && vm.electricSelected[i - 1] != null)
+                    Row(Modifier.fillMaxWidth().clickable(enabled = canPick) { vm.openElectricPicker(i) { picker = i } }.padding(vertical = 15.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(title, fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.width(52.dp))
                         Text(vm.electricSelected[i]?.name ?: "请选择", fontSize = 16.sp, modifier = Modifier.weight(1f).padding(end = 8.dp)); Icon(Icons.Outlined.ExpandMore, null, Modifier.size(19.dp))
                     }
@@ -230,20 +229,52 @@ import java.time.YearMonth
                     OutlinedTextField(value = quantity, onValueChange = { if (it.length <= 8 && it.all { c -> c.isDigit() || c == '.' }) quantity = it }, label = { Text("电量（度）") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.fillMaxWidth().padding(top = 16.dp))
                     Row(Modifier.padding(vertical = 16.dp), verticalAlignment = Alignment.CenterVertically) { Text("¥ $price / 度", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f)); Text(fen?.let { "¥ ${Money.yuan(it)}" } ?: "—", fontSize = 25.sp) }
                     if (fen != null && !valid && rules != null) Text("缴费范围 ¥${Money.yuan(minimum)}–${Money.yuan(rules.maxFen)}" + (result.fixedFen?.let { "，学校指定 ¥${Money.yuan(it)}" } ?: ""), fontSize = 12.sp)
-                    Button(onClick = { accepted = rules?.notice.isNullOrBlank(); confirming = true }, enabled = valid, modifier = Modifier.fillMaxWidth().height(48.dp), shape = RoundedCornerShape(12.dp)) { Text("下一步") }
+                    Button(onClick = { if (dorm != null && fen != null) pay(dorm, quantity, fen) }, enabled = valid, modifier = Modifier.fillMaxWidth().height(48.dp), shape = RoundedCornerShape(12.dp)) { Text("下一步") }
                 }
             }
             Spacer(Modifier.height(16.dp))
         }
     }
     if (picker >= 0) OptionPicker("选择${levels[picker]}", vm.electricOptions[picker], { picker = -1 }) { vm.chooseElectric(picker, it); picker = -1; quantity = "" }
-    if (confirming && dorm != null && fen != null && rules != null) AlertDialog(onDismissRequest = { confirming = false }, title = { Text("确认电费充值") }, text = {
-        Column(Modifier.heightIn(max = 400.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(15.dp)) {
-            Text(dorm.title, fontSize = 15.sp); Text("$quantity 度 · ¥ ${Money.yuan(fen)}", fontSize = 23.sp)
-            if (rules.notice.isNotBlank()) { Text(rules.notice, fontSize = 13.sp, lineHeight = 21.sp); Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(checked = accepted, onCheckedChange = { accepted = it }); Text("已阅读缴费须知", fontSize = 14.sp) } }
-        }
-    }, confirmButton = { TextButton(enabled = valid && accepted, onClick = { confirming = false; pay(dorm, quantity, fen) }) { Text("创建订单并前往微信") } }, dismissButton = { TextButton(onClick = { confirming = false }) { Text("返回修改") } })
 }
+@Composable internal fun ElectricRechargeReview(dorm: Dorm, quantity: String, fen: Long, notice: String, submit: () -> Unit) {
+    var accepted by rememberSaveable(notice) { mutableStateOf(notice.isBlank()) }
+    val colors = MaterialTheme.colorScheme
+    Column(Modifier.fillMaxSize().padding(horizontal = 24.dp, vertical = 16.dp)) {
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            Text("确认电费充值", fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
+            Surface(color = colors.surfaceContainer, shape = RoundedCornerShape(20.dp)) {
+                Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("充值金额", fontSize = 13.sp, color = colors.onSurfaceVariant)
+                        Text("¥ ${Money.yuan(fen)}", fontSize = 34.sp, fontWeight = FontWeight.SemiBold, color = colors.primary)
+                    }
+                    HorizontalDivider(color = colors.outlineVariant)
+                    listOf("充值宿舍" to dorm.title, "购买电量" to "$quantity 度").forEach { (label, value) ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                            Text(label, fontSize = 14.sp, color = colors.onSurfaceVariant)
+                            Text(value, fontSize = 14.sp)
+                        }
+                    }
+                }
+            }
+            if (notice.isNotBlank()) {
+                Text("缴费须知", fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                Text(notice, fontSize = 14.sp, lineHeight = 22.sp, color = colors.onSurfaceVariant)
+            }
+        }
+        if (notice.isNotBlank()) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(checked = accepted, onCheckedChange = { accepted = it })
+                Text("已阅读缴费须知", fontSize = 14.sp)
+            }
+        }
+        Button(onClick = submit, enabled = accepted, modifier = Modifier.fillMaxWidth().height(48.dp), shape = RoundedCornerShape(12.dp)) {
+            Text("创建订单并前往微信")
+        }
+    }
+}
+
 @Composable private fun OptionPicker(title: String, options: List<ElectricOption>, dismiss: () -> Unit, select: (ElectricOption) -> Unit) {
     var search by remember { mutableStateOf("") }
     AlertDialog(onDismissRequest = dismiss, title = { Text(title) }, text = {

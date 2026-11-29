@@ -44,6 +44,8 @@ internal class DeviceBillStore(
     private var historyGeneration = 0L
     private var cached by mutableStateOf<Map<YearMonth, CachedDeviceMonth>>(emptyMap())
     private var projectKey by mutableStateOf("")
+    private val dirtyMonths = mutableMapOf<YearMonth, Int>()
+    var refreshRevision by mutableIntStateOf(0); private set
     var records by mutableStateOf<Map<YearMonth, List<DeviceExpense>>>(emptyMap()); private set
     var errors by mutableStateOf<Map<YearMonth, String>>(emptyMap()); private set
     var loading by mutableStateOf<Set<YearMonth>>(emptySet()); private set
@@ -55,13 +57,19 @@ internal class DeviceBillStore(
     val historyMonths: List<YearMonth> get() = historyStart?.let { DeviceHistory.months(it, today()) }.orEmpty()
     val historyDone: Int get() = historyMonths.count { monthComplete(it) }
     val historyComplete: Boolean get() = historyStart != null && historyMonths.all { monthComplete(it) }
-    fun monthComplete(month: YearMonth) = month in records && cached[month]?.projects == projectKey &&
-        projectKey.isNotBlank() && month !in errors && month !in loading
+    fun monthComplete(month: YearMonth) = cached[month]?.projects == projectKey && projectKey.startsWith("expense-v2:")
+
+    fun markDirty(month: YearMonth) {
+        if (!ready()) return
+        refreshRevision++
+        dirtyMonths[month] = refreshRevision
+    }
 
     fun attach(context: Context) { if (archive == null) archive = DeviceBillArchive(context) }
 
     fun clear() {
         requests.invalidate(); historyGeneration++; jobs.clear(); targets = emptyList(); targetsLoadedAt = 0
+        dirtyMonths.clear()
         cached = emptyMap(); records = emptyMap(); errors = emptyMap(); loading = emptySet(); foregroundLoading = emptySet()
         restored = false; projectKey = ""; owner = emptyList(); diskOwner = ""
         historyStart = null; historyRunning = false; historyError = null; historyJob = null
@@ -86,16 +94,15 @@ internal class DeviceBillStore(
         loading = loading + month
         try {
             restore()
+            val revision = dirtyMonths[month]
+            val previous = cached[month]
+            if (!force && revision == null && monthComplete(month) && previous != null &&
+                billMonthIsFresh(month, today(), previous.savedAt, now())) return@withLock
             if (targets.isEmpty() || now() - targetsLoadedAt >= 60_000) {
                 val found = request { fetchProjects() }.filter { it.projectId > 0 && it.accountId > 0 }.distinctBy { it.projectId to it.accountId }
                 check(found.isNotEmpty()) { "未找到设备账号" }
                 targets = found; targetsLoadedAt = now()
                 projectKey = "expense-v2:" + found.map { "${it.projectId}:${it.accountId}" }.sorted().joinToString("|")
-            }
-            val previous = cached[month]
-            if (!force && month !in errors && previous?.projects == projectKey && DeviceHistory.fresh(month, today(), previous.savedAt, now())) {
-                errors = errors - month
-                return@withLock
             }
             val incoming = mutableListOf<DeviceExpense>()
             for (batch in targets.chunked(3)) {
@@ -105,6 +112,7 @@ internal class DeviceBillStore(
             val value = CachedDeviceMonth(incoming.distinctBy { it.bill.id to it.bill.time }, now(), projectKey)
             request { archive?.saveMonth(diskOwner, month, value) }
             cached = cached + (month to value); records = records + (month to value.entries); errors = errors - month
+            if (dirtyMonths[month] == revision) dirtyMonths.remove(month)
             report(month, value.entries.size, archive != null)
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) {
@@ -116,15 +124,26 @@ internal class DeviceBillStore(
     fun load(month: YearMonth, force: Boolean = false): Job? {
         if (!ready()) return null
         if (jobs[month]?.isActive == true) return jobs[month]
+        val previous = cached[month]
+        if (!force && month !in dirtyMonths && monthComplete(month) && previous != null &&
+            billMonthIsFresh(month, today(), previous.savedAt, now())) return null
         val job = requests.launch {
             foregroundLoading = foregroundLoading + month
-            try { query(month, force) }
+            try {
+                val revision = dirtyMonths[month]
+                query(month, force)
+                if (dirtyMonths[month]?.let { it != revision } == true) query(month, force = false)
+            }
             catch (e: CancellationException) { throw e }
             catch (_: Exception) { /* Error state belongs to the requested month. */ }
             finally { if (isCurrent) foregroundLoading = foregroundLoading - month }
         }
         jobs[month] = job
         return job
+    }
+
+    fun loadDirty() {
+        if (ready()) dirtyMonths.keys.toList().forEach { load(it) }
     }
 
     /** Resume silently; cover recent months first and extend to any earlier known record. */
@@ -147,6 +166,7 @@ internal class DeviceBillStore(
                 historyRunning = true; historyError = null
                 for (month in DeviceHistory.months(first, today())) {
                     ensureCurrent()
+                    if (monthComplete(month)) continue
                     query(month, false)
                     delay(betweenMonths)
                 }

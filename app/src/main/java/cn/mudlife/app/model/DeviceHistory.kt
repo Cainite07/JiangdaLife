@@ -8,8 +8,11 @@ internal object DeviceHistory {
         return generateSequence(end) { it.minusMonths(1).takeUnless { month -> month.isBefore(start) } }.toList()
     }
 
-    fun fresh(month: YearMonth, today: YearMonth, savedAt: Long, now: Long): Boolean {
-        val lifetime = if (month >= today.minusMonths(1)) 60_000L else 30L * 24 * 60 * 60 * 1000
-        return savedAt > 0 && now >= savedAt && now - savedAt < lifetime
-    }
 }
+
+internal fun billMonthIsFresh(month: YearMonth, current: YearMonth, savedAt: Long, now: Long): Boolean =
+    savedAt > 0 && when {
+        month >= current -> now - savedAt in 0L until 300_000L
+        month == current.minusMonths(1) -> now - savedAt in 0L until 86_400_000L
+        else -> true
+    }

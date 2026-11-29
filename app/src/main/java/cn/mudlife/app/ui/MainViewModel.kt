@@ -648,7 +648,9 @@ class MainViewModel(
         clearActiveRecord(snCode, onlyIfCurrent = true)
 
         settlementJob = viewModelScope.launch {
-            val amount = queryDeviceSettlement(closingOrderNo, project, startTime)
+            val amount = queryDeviceSettlement(closingOrderNo, project, startTime) { month ->
+                if (generation == deviceSessionGeneration) deviceBills.markDirty(month)
+            }
             if (generation == deviceSessionGeneration) {
                 autoCloseConsumed = amount
                 autoCloseLoading = false
@@ -719,7 +721,9 @@ class MainViewModel(
                     if (sessionDevice?.isDrinkingWater == true) DeviceCommands.recordWaterStop(PrefsHelper.waterWidgetOwner, snCode)
                     finishShower(snCode, null)
                     settlementJob = viewModelScope.launch {
-                        val amount = queryDeviceSettlement(orderNo, devPid, startTime)
+                        val amount = queryDeviceSettlement(orderNo, devPid, startTime) { month ->
+                            if (session == deviceSessionGeneration) deviceBills.markDirty(month)
+                        }
                         if (session == deviceSessionGeneration) {
                             toastMessage = amount?.let { "已停止，本次消费 ¥%.2f".format(it) }
                                 ?: "设备已停止，本次费用待结算"

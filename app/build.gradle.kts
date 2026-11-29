@@ -9,6 +9,8 @@ plugins {
     alias(libs.plugins.compose.compiler)
 }
 
+val testBuild = providers.gradleProperty("jiangdaTestBuild").map(String::toBoolean).orElse(false)
+
 android {
     namespace = "cn.mudlife.app"
     compileSdk = 36
@@ -17,8 +19,8 @@ android {
         applicationId = "cn.mudlife.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 47
-        versionName = "1.5.6"
+        versionCode = 48
+        versionName = "1.5.7"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -54,9 +56,10 @@ android {
             if (guidePreview) ndk { abiFilters += "arm64-v8a" }
             applicationIdSuffix = if (guidePreview) ".guidepreview" else ".refresh"
             manifestPlaceholders["debugAppLabel"] = if (guidePreview) "@string/guide_preview_app_name" else "@string/debug_app_name"
-            versionNameSuffix = "-refresh-preview"
+            versionNameSuffix = " 测试版"
         }
         release {
+            if (testBuild.get()) versionNameSuffix = " 测试版"
             // Official releases target ARM64; bundled offline scanning remains intact.
             ndk { abiFilters += "arm64-v8a" }
             isMinifyEnabled = true

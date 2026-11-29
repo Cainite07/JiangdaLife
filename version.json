@@ -1,11 +1,11 @@
 {
-  "versionCode": 47,
-  "versionName": "1.5.6",
-  "releaseDate": "2026-11-27",
-  "title": "江大生活 · Jiangda Life v1.5.6",
-  "changelog": "· 桌面新增「饮水机」小组件，可分别开启冷水和热水，也可直接关水并查看状态。\n· 「今日课表」小组件支持在桌面调整尺寸，下课后会收起已结束的课程。\n· 首页常用饮水机支持长按拖动排序、左滑删除。关闭冷水或热水后，可直接选择另一种水温，应用会等待上一笔订单结束。\n· 改善应用重新打开后对未结束设备订单的识别。",
-  "downloadUrl": "https://github.com/Cainite07/JiangdaLife/releases/download/v1.5.6/JiangdaLife-1.5.6.apk",
+  "versionCode": 48,
+  "versionName": "1.5.7",
+  "releaseDate": "2026-11-29",
+  "title": "江大生活 · Jiangda Life v1.5.7",
+  "changelog": "· 修复宿舍电费充值核对超时。进入电费页后优先查询常用宿舍，选房列表按需加载。\n· 电费充值使用独立确认页，清楚展示金额、宿舍和电量。学校确认付款后，使用跟随主题的提示卡。\n· 账单优先展示缓存，后台按月更新并补齐历史。返回账单时保留浏览位置，手动下拉仍可刷新。",
+  "downloadUrl": "https://github.com/Cainite07/JiangdaLife/releases/download/v1.5.7/JiangdaLife-1.5.7.apk",
   "mirrors": [
-    "https://gitee.com/cainite/JiangdaLife/releases/download/v1.5.6/JiangdaLife-1.5.6.apk"
+    "https://gitee.com/cainite/JiangdaLife/releases/download/v1.5.7/JiangdaLife-1.5.7.apk"
   ]
 }

@@ -4,16 +4,19 @@ import android.content.Context
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.time.YearMonth
 
-data class BillArchive(val records: List<Bill>, val savedAt: Long)
+data class BillArchive(val records: List<Bill>, val savedAt: Long, val months: Map<YearMonth, Long> = emptyMap())
 
 /** Separate encrypted preferences keep the large history away from startup/login preferences. */
 class BillArchiveStore(context: Context) {
     private val app = context.applicationContext
+    private val writes = Mutex()
     private val preferences by lazy {
         EncryptedSharedPreferences.create(app, "school_bill_archive",
             MasterKey.Builder(app).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build(),
@@ -24,26 +27,35 @@ class BillArchiveStore(context: Context) {
         runCatching {
             val value = preferences.getString(owner, null) ?: return@withContext null
             val json = JSONObject(value)
-            if (json.optInt("version") != 1 || json.optString("owner") != owner) return@withContext null
+            if (json.optInt("version") !in 1..2 || json.optString("owner") != owner) return@withContext null
+            val months = json.optJSONObject("months")?.let { values ->
+                values.keys().asSequence().mapNotNull { key ->
+                    runCatching { YearMonth.parse(key) to values.getLong(key) }.getOrNull()
+                }.toMap()
+            }.orEmpty()
             BillArchive(json.optJSONArray("records").objects().map { b ->
                 Bill(b.clean("id"), b.clean("title"), b.clean("time"), b.longOrNull("fen"), b.clean("type"), b.clean("typeName"),
                     b.clean("merchant"), b.clean("payment"), b.longOrNull("balance"), b.clean("direction"), b.clean("description"))
-            }, json.getLong("savedAt"))
+            }, json.getLong("savedAt"), months)
         }.getOrNull()
     }
-    suspend fun write(owner: String, archive: BillArchive) = withContext(Dispatchers.IO) {
+    suspend fun write(owner: String, archive: BillArchive) = writes.withLock { withContext(Dispatchers.IO) {
         runCatching {
             val data = JSONArray().apply { archive.records.forEach { b ->
                 put(JSONObject().put("id", b.id).put("title", b.title).put("time", b.time).put("fen", b.fen ?: JSONObject.NULL)
                     .put("type", b.type).put("typeName", b.typeName).put("merchant", b.merchant).put("payment", b.payment)
                     .put("balance", b.balance ?: JSONObject.NULL).put("direction", b.direction).put("description", b.description))
             } }
-            val value = JSONObject().put("version", 1).put("owner", owner).put("savedAt", archive.savedAt).put("records", data).toString()
+            val months = JSONObject().apply { archive.months.forEach { (month, time) -> put(month.toString(), time) } }
+            val value = JSONObject().put("version", 2).put("owner", owner).put("savedAt", archive.savedAt)
+                .put("months", months).put("records", data).toString()
             if (value.length <= 6_000_000) preferences.edit().putString(owner, value).commit()
         }
         Unit
+    } }
+    suspend fun clear() = writes.withLock {
+        withContext(Dispatchers.IO) { runCatching { preferences.edit().clear().commit() }; Unit }
     }
-    suspend fun clear() = withContext(Dispatchers.IO) { runCatching { preferences.edit().clear().commit() }; Unit }
 }
 
 object BillLedger {

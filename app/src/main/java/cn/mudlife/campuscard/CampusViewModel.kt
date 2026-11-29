@@ -3,13 +3,17 @@ package cn.mudlife.campuscard
 import android.app.Application
 import android.os.SystemClock
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import cn.mudlife.app.model.billMonthIsFresh
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.async
@@ -42,14 +46,22 @@ class CampusViewModel(app: Application) : AndroidViewModel(app) {
     var billSummaryError by mutableStateOf<String?>(null); private set
     var billTotal by mutableStateOf<Long?>(null); private set
     var billSyncBusy by mutableStateOf(false); private set
+    var billRefreshRevision by mutableIntStateOf(0); private set
     var billMonths by mutableStateOf(listOf(YearMonth.now())); private set
     private val billArchive = BillArchiveStore(app)
     var allBills by mutableStateOf(emptyList<Bill>()); private set
     var billsComplete by mutableStateOf(false); private set
     private var billsOwner = ""
-    private var billsLoadedAt = 0L
+    private var billHistorySavedAt = 0L
+    private var billMonthTimes by mutableStateOf(emptyMap<YearMonth, Long>())
+    private val dirtyBillMonths = mutableMapOf<YearMonth, Int>()
+    private var billCacheRestored = false
+    private var syncingBillMonth: YearMonth? = null
+    private var fetchingBillMonth: YearMonth? = null
+    private var manualBillRefresh = false
     private var billLimit = 30
     private var billJob: Job? = null
+    private var billForeground: CompletableDeferred<Unit>? = null
     private var billSummaryJob: Job? = null
     private var billGeneration = 0
     var electricBusy by mutableStateOf(false); private set
@@ -165,7 +177,13 @@ class CampusViewModel(app: Application) : AndroidViewModel(app) {
     }
     fun confirmedPayment(kind: String) {
         paymentNotice = PaymentPolicy.message(PaymentState.PAID)
-        refresh(); refreshBills()
+        val owner = session.paymentAccount
+        if (owner.isNotBlank()) {
+            if (owner != billsOwner) { resetBills(); billsOwner = owner }
+            billRefreshRevision++
+            dirtyBillMonths[YearMonth.now()] = billRefreshRevision
+        }
+        refresh()
         if (kind == "electric" && dorm != null) refreshElectric()
     }
     private fun hideCode() { codeGeneration++; codeJob?.cancel(); codeJob = null; code = null; codeSeconds = 0; codeBusy = false }
@@ -221,10 +239,14 @@ class CampusViewModel(app: Application) : AndroidViewModel(app) {
         if (type == billType || type !in billTypes.map { it.id }) return
         billType = type; billLimit = 30; rebuildBills()
     }
-    fun enterBills() = syncBills(false)
-    fun refreshBills() = syncBills(true)
+    fun enterBills(month: YearMonth?) = syncBills(month, false)
+    fun refreshBills(month: YearMonth?) = syncBills(month, true)
+    fun refreshBills() { syncBills(billMonth, true) }
+    fun billMonthComplete(month: YearMonth?) = billsComplete || (month != null && month in billMonthTimes)
+    fun hasBillCache(month: YearMonth?) = billMonthComplete(month) || (month == null && billMonthTimes.isNotEmpty())
+
     fun loadBills(reset: Boolean = false, force: Boolean = false) {
-        if (reset || force || billError != null) syncBills(force = true)
+        if (reset || force || billError != null) syncBills(billMonth, force = true)
         else { billLimit += 30; rebuildBills() }
     }
     private fun rebuildBills() {
@@ -251,46 +273,110 @@ class CampusViewModel(app: Application) : AndroidViewModel(app) {
             finally { if (generation == billGeneration && month == billMonth) billSummaryBusy = false }
         }
     }
-    private fun syncBills(force: Boolean) {
-        val owner = currentCard?.account ?: return
-        if (!hasSession || owner.isBlank()) return
-        if (billJob?.isActive == true) { if (!force) return else billJob?.cancel() }
+    private fun syncBills(month: YearMonth?, force: Boolean): Job? {
+        val owner = session.paymentAccount
+        if (!hasSession || owner.isBlank() || needsLogin) return null
         if (owner != billsOwner) { resetBills(); billsOwner = owner }
-        if (!force && billsComplete && System.currentTimeMillis() - billsLoadedAt < 60000) { rebuildBills(); return }
+        val currentMonth = YearMonth.now()
+        val selected = month ?: currentMonth
+        val dirty = dirtyBillMonths.keys.toList()
+        val target = (if (force) listOf(selected) else dirty + selected).distinct()
+        if (billJob?.isActive == true && syncingBillMonth == selected && !force && dirty.isEmpty()) return billForeground
+        if (billJob?.isActive == true && syncingBillMonth == selected && fetchingBillMonth == selected && force) {
+            manualBillRefresh = true
+            return billForeground
+        }
+        billJob?.cancel()
+        billForeground?.complete(Unit)
+        syncingBillMonth = selected
+        fetchingBillMonth = null
+        manualBillRefresh = force
         val generation = ++billGeneration
-        billSyncBusy = true; billBusy = allBills.isEmpty(); billError = null
+        billSyncBusy = true; billBusy = !hasBillCache(month); billError = null
+        val foreground = CompletableDeferred<Unit>()
+        billForeground = foreground
         billJob = viewModelScope.launch {
             try {
-                if (allBills.isEmpty()) {
+                if (!billCacheRestored) {
                     val stored = billArchive.read(owner)
-                    if (generation != billGeneration || currentCard?.account != owner) return@launch
-                    if (stored != null) { allBills = stored.records; billsComplete = true; billsLoadedAt = stored.savedAt; billBusy = false; rebuildBills() }
-                    if (!force && stored != null && System.currentTimeMillis() - stored.savedAt < 60000) return@launch
+                    ensureBillOwner(owner, generation)
+                    billCacheRestored = true
+                    if (stored != null) {
+                        allBills = stored.records
+                        billHistorySavedAt = stored.savedAt
+                        billsComplete = stored.savedAt > 0
+                        billMonthTimes = stored.months
+                        billBusy = !hasBillCache(month)
+                        rebuildBills()
+                    }
                 }
-                val hadComplete = billsComplete
-                if (!hadComplete) loadBillSummary()
-                val first = api.bills(1, null, "")
-                if (generation != billGeneration || currentCard?.account != owner) return@launch
-                val incoming = first.records.toMutableList()
-                if (!hadComplete) { allBills = incoming.toList(); billBusy = false; rebuildBills() }
-                for (batch in (2..first.pages).toList().chunked(3)) {
-                    val pages = coroutineScope { batch.map { page -> async { api.bills(page, null, "") } }.awaitAll() }
-                    if (generation != billGeneration || currentCard?.account != owner) return@launch
-                    pages.forEach { incoming.addAll(it.records) }
-                    if (!hadComplete) { allBills = incoming.distinctBy(BillLedger::key).sortedByDescending { it.time }; rebuildBills() }
+                for (requested in target) {
+                    val revision = dirtyBillMonths[requested]
+                    val savedAt = billMonthTimes[requested] ?: billHistorySavedAt
+                    if (!force && revision == null && billMonthIsFresh(requested, currentMonth, savedAt, System.currentTimeMillis())) continue
+                    fetchingBillMonth = requested
+                    val fresh = fetchBillPages(requested)
+                    ensureBillOwner(owner, generation)
+                    fetchingBillMonth = null
+                    val prefix = requested.toString()
+                    if (fresh.any { !it.time.startsWith(prefix) }) throw SchoolFailure("学校返回了其他月份的账单，请稍后重试")
+                    allBills = (allBills.filterNot { it.time.startsWith(prefix) } + fresh).sortedByDescending { it.time }
+                    billMonthTimes = billMonthTimes + (requested to System.currentTimeMillis())
+                    if (dirtyBillMonths[requested] == revision) dirtyBillMonths.remove(requested)
+                    billBusy = !hasBillCache(month)
+                    rebuildBills()
+                    billArchive.write(owner, BillArchive(allBills, billHistorySavedAt, billMonthTimes))
+                    ensureBillOwner(owner, generation)
                 }
-                val fresh = incoming.distinctBy(BillLedger::key).sortedByDescending { it.time }
-                if (first.total != null && fresh.size.toLong() != first.total) throw SchoolFailure("账单记录有更新，请下拉重新同步")
-                allBills = fresh; billsComplete = true; billsLoadedAt = System.currentTimeMillis(); rebuildBills()
-                billArchive.write(owner, BillArchive(fresh, billsLoadedAt))
+                billBusy = false
+                billSyncBusy = false
+                foreground.complete(Unit)
+                if (!billsComplete) {
+                    val history = fetchBillPages(null)
+                    ensureBillOwner(owner, generation)
+                    val alreadySynced = billMonthTimes.keys.map(YearMonth::toString).toSet()
+                    allBills = (history.filterNot { it.time.take(7) in alreadySynced } + allBills).sortedByDescending { it.time }
+                    billHistorySavedAt = System.currentTimeMillis()
+                    billsComplete = true
+                    rebuildBills()
+                    billArchive.write(owner, BillArchive(allBills, billHistorySavedAt, billMonthTimes))
+                }
             } catch (e: kotlinx.coroutines.CancellationException) { throw e }
-            catch (e: Exception) { if (generation == billGeneration) billError = featureFailure(e, "账单同步失败，已有记录已保留") }
-            finally { if (generation == billGeneration) { billBusy = false; billSyncBusy = false } }
+            catch (e: Exception) {
+                if (generation == billGeneration) {
+                    val message = featureFailure(e, "账单同步失败，已有记录已保留")
+                    if (!hasBillCache(month) || manualBillRefresh && billSyncBusy || e is LoginExpired) billError = message
+                }
+            }
+            finally {
+                if (generation == billGeneration) { fetchingBillMonth = null; billBusy = false; billSyncBusy = false }
+                foreground.complete(Unit)
+            }
         }
+        return foreground
+    }
+    private suspend fun ensureBillOwner(owner: String, generation: Int) {
+        kotlinx.coroutines.currentCoroutineContext().ensureActive()
+        if (generation != billGeneration || session.paymentAccount != owner) throw CancellationException("Bill account changed")
+    }
+    private suspend fun fetchBillPages(month: YearMonth?): List<Bill> {
+        val first = api.bills(1, month, "")
+        val incoming = first.records.toMutableList()
+        for (batch in (2..first.pages).chunked(3)) {
+            val pages = coroutineScope { batch.map { page -> async { api.bills(page, month, "") } }.awaitAll() }
+            pages.forEach { incoming.addAll(it.records) }
+        }
+        val fresh = incoming.distinctBy(BillLedger::key)
+        if (first.total != null && fresh.size.toLong() != first.total) throw SchoolFailure("账单记录有更新，请下拉重新同步")
+        return fresh
     }
     private fun resetBills() {
         billJob?.cancel(); billSummaryJob?.cancel(); billGeneration++
-        allBills = emptyList(); billsComplete = false; billsOwner = ""; billsLoadedAt = 0; billLimit = 30
+        billForeground?.complete(Unit)
+        billForeground = null
+        allBills = emptyList(); billsComplete = false; billsOwner = ""; billHistorySavedAt = 0
+        billMonthTimes = emptyMap(); dirtyBillMonths.clear(); billCacheRestored = false; syncingBillMonth = null; billLimit = 30
+        fetchingBillMonth = null
         billRecords = emptyList(); billTotal = null; billIncome = null; billExpenses = null
         billBusy = false; billSyncBusy = false; billSummaryBusy = false; billError = null; billSummaryError = null; billMonths = listOf(YearMonth.now())
     }
@@ -301,40 +387,43 @@ class CampusViewModel(app: Application) : AndroidViewModel(app) {
     fun loadElectric() {
         if (electricLoaded) return
         queryElectric("电费服务暂时无法加载") {
-            electricRules = api.electricRules()
-            val campuses = api.electricOptions(0, emptyMap()).options
-            if (campuses.isEmpty()) throw SchoolFailure("学校暂未返回可选校区")
-            electricOptions = listOf(campuses, emptyList(), emptyList(), emptyList())
-            electricSelected = List(ElectricPolicy.keys.size) { null }
-            electricResult = null
-            electricLoaded = true
-            val favorite = favorites.firstOrNull()
-            if (favorite != null) {
-                selectSavedDorm(favorite)
-            } else {
-                campuses.firstOrNull { it.name == "校本部" }?.let { selectElectric(0, it) }
+            coroutineScope {
+                val rules = async { api.electricRules() }
+                val favorite = favorites.firstOrNull()
+                val campuses = api.electricOptions(0, emptyMap()).options
+                if (campuses.isEmpty()) throw SchoolFailure("学校暂未返回可选校区")
+                electricOptions = listOf(campuses, emptyList(), emptyList(), emptyList())
+                electricSelected = List(ElectricPolicy.keys.size) { null }
+                electricResult = null
+                electricRules = rules.await()
+                electricLoaded = true
+                if (favorite != null) {
+                    selectSavedDorm(favorite)
+                } else {
+                    campuses.firstOrNull { it.name == "校本部" }?.let { selectElectric(0, it) }
+                }
             }
         }
     }
     private suspend fun selectSavedDorm(d: Dorm) {
-        require(ElectricPolicy.valid(d))
-        val savedFields = d.fields()
-        val names = listOf("校区", "区域", "楼栋", "房间")
-        val options = mutableListOf(electricOptions[0])
-        val selected = mutableListOf<ElectricOption>()
-        val fields = linkedMapOf<String, String>()
-        // Revalidate saved choices against the same campus and hierarchy that supplied them.
-        for ((index, key) in ElectricPolicy.keys.withIndex()) {
-            if (index > 0) options.add(api.electricOptions(index, fields).options)
-            val option = options[index].firstOrNull { it.id == savedFields[key] }
-                ?: throw SchoolFailure("常用宿舍的${names[index]}已变更，请重新选择")
-            selected.add(option)
-            fields[key] = option.id
+        val campus = electricOptions[0].firstOrNull { it.id == d.campus.id }
+            ?: throw SchoolFailure("常用宿舍的校区已变更，请重新选择")
+        electricSelected = listOf(campus, d.region, d.building, d.room)
+        electricOptions = electricOptions.mapIndexed { i, options -> if (i == 0) options else emptyList() }
+        electricResult = api.electricOptions(ElectricPolicy.keys.size, d.fields())
+    }
+    fun openElectricPicker(index: Int, open: () -> Unit) {
+        if (electricBusy) return
+        if (electricOptions[index].isNotEmpty()) {
+            open()
+        } else if (index > 0 && electricSelected[index - 1] != null) {
+            queryElectric("宿舍选项暂时无法查询") {
+                val options = api.electricOptions(index, electricFields(index)).options
+                if (options.isEmpty()) throw SchoolFailure("学校暂未返回可选宿舍，请检查上一级选择")
+                electricOptions = electricOptions.mapIndexed { i, choices -> if (i == index) options else choices }
+                open()
+            }
         }
-        val result = api.electricOptions(ElectricPolicy.keys.size, fields)
-        electricOptions = options
-        electricSelected = selected
-        electricResult = result
     }
     fun useDorm(d: Dorm) {
         if (electricOptions[0].isEmpty()) return
@@ -363,15 +452,17 @@ class CampusViewModel(app: Application) : AndroidViewModel(app) {
         electricOptions = electricOptions.mapIndexed { i, choices -> if (i > index) emptyList() else choices }
         electricResult = null
         val level = index + 1
-        val fields = ElectricPolicy.keys.take(level).zip(electricSelected.take(level).map { requireNotNull(it).id }).toMap()
-        val result = api.electricOptions(level, fields)
+        val result = api.electricOptions(level, electricFields(level))
         if (level == ElectricPolicy.keys.size) electricResult = result
         else electricOptions = electricOptions.mapIndexed { i, choices -> if (i == level) result.options else choices }
     }
+    private fun electricFields(level: Int) =
+        ElectricPolicy.keys.take(level).zip(electricSelected.take(level).map { requireNotNull(it).id }).toMap()
+
     fun refreshElectric() {
         if (electricBusy) return
         val index = electricSelected.indexOfLast { it != null }
-        if (index >= 0) chooseElectric(index, requireNotNull(electricSelected[index]))
+        if (index >= 0) queryElectric("宿舍暂时无法查询") { selectElectric(index, requireNotNull(electricSelected[index])) }
         else { electricLoaded = false; loadElectric() }
     }
     private fun resetElectric() {
