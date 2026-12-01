@@ -28,14 +28,14 @@ internal fun BathProjectPicker(
 ) {
     var open by remember { mutableStateOf(false) }
     val context = LocalContext.current
-    val currentProject = life.qzhqProjects.firstOrNull { it.id.toString() == projectId }
+    val currentProject = life.logistics.qzhqProjects.firstOrNull { it.id.toString() == projectId }
     Box {
         TextButton(
             enabled = enabled,
             onClick = {
                 HapticHelper.tick(context)
                 open = true
-                life.loadQzhqProjects()
+                life.logistics.loadQzhqProjects()
             },
             contentPadding = PaddingValues(horizontal = 8.dp)
         ) {
@@ -51,7 +51,7 @@ internal fun BathProjectPicker(
             )
         ) {
             DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-                life.qzhqProjects.forEach { project ->
+                life.logistics.qzhqProjects.forEach { project ->
                     val id = project.id.toString()
                     val current = id == projectId
                     DropdownMenuItem(
@@ -77,11 +77,11 @@ internal fun BathProjectPicker(
                         }
                     )
                 }
-                if (life.qzhqProjects.isEmpty()) {
+                if (life.logistics.qzhqProjects.isEmpty()) {
                     DropdownMenuItem(
-                        text = { Text(if (life.qzhqProjectsError) "重试加载分区" else "正在加载分区…", fontSize = 13.sp) },
-                        enabled = life.qzhqProjectsError,
-                        onClick = life::loadQzhqProjects
+                        text = { Text(if (life.logistics.qzhqProjectsError) "重试加载分区" else "正在加载分区…", fontSize = 13.sp) },
+                        enabled = life.logistics.qzhqProjectsError,
+                        onClick = life.logistics::loadQzhqProjects
                     )
                 }
             }

@@ -99,14 +99,12 @@ internal object DeviceCommands {
     }
 
     suspend fun confirmClose(
-        service: QzxyService, snCode: String, orderNo: String, auth: Map<String, String>,
-        onRejected: (String?) -> Unit = {}
+        service: QzxyService, snCode: String, orderNo: String, auth: Map<String, String>
     ): Boolean {
         repeat(5) {
             delay(1000)
             val response = ioResult { service.closeOrderResultSafe(snCode = snCode, orderNo = orderNo, auth = auth) }
             if (response?.confirmsClose(snCode, orderNo) == true) return true
-            if (response?.success == false) onRejected(response.displayMessage)
         }
         return confirmedEnded(service, snCode, orderNo, auth)
     }

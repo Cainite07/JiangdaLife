@@ -12,6 +12,37 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class DeviceTransportTest {
+    @Test fun queuedCallsKeepOriginalAccountAfterSwitchOrLogout() {
+        try {
+            NetworkModule.updateAuth("login-a", "user-a", "default-a", "home-a", "phone-a")
+            NetworkModule.setProjectAccounts(mapOf("other" to "other-a"))
+            val api = NetworkModule.apiService
+            val wallet = api.getWallet()
+            val bills = api.getBillList("2026-10", projectId = "other")
+            val explicit = api.getBillList("2026-10", projectId = "other", accountId = "selected")
+            val sms = api.getVerificationCode("recipient", secret = "fixture")
+
+            NetworkModule.updateAuth("login-b", "user-b", "default-b", "home-b", "phone-b")
+            val next = api.getWallet()
+            NetworkModule.clearAuth()
+
+            val walletUrl = wallet.request().url
+            assertEquals("login-a", walletUrl.queryParameter("loginCode"))
+            assertEquals("user-a", walletUrl.queryParameter("userId"))
+            assertEquals("phone-a", walletUrl.queryParameter("telephone"))
+            assertEquals("home-a", walletUrl.queryParameter("projectId"))
+            assertEquals("default-a", walletUrl.queryParameter("accountId"))
+            assertEquals(listOf("other-a"), bills.request().url.queryParameterValues("accountId"))
+            assertEquals(listOf("other"), bills.request().url.queryParameterValues("projectId"))
+            assertEquals(listOf("selected"), explicit.request().url.queryParameterValues("accountId"))
+            assertEquals("login-b", next.request().url.queryParameter("loginCode"))
+            assertEquals(null, api.getWallet().request().url.queryParameter("loginCode"))
+            assertEquals(null, sms.request().url.queryParameter("loginCode"))
+        } finally {
+            NetworkModule.clearAuth()
+        }
+    }
+
     @Test(timeout = 8000) fun temporaryServiceFailureDoesNotReplayValvePost() {
         val calls = AtomicInteger()
         ServerSocket(0, 2, InetAddress.getByName("127.0.0.1")).use { server ->

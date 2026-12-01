@@ -1,5 +1,6 @@
 package cn.mudlife.app.api
 
+import cn.mudlife.app.utils.PrefsHelper
 import com.google.gson.Gson
 import com.google.gson.JsonParser
 import cn.mudlife.app.model.BaseResponse
@@ -12,9 +13,11 @@ import cn.mudlife.app.model.LoginData
 import cn.mudlife.app.model.OrderStatus
 import cn.mudlife.app.model.UseCodeData
 import cn.mudlife.app.model.WalletData
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.suspendCancellableCoroutine
+import okhttp3.FormBody
 import okhttp3.ResponseBody
 import retrofit2.Call
 import retrofit2.Callback
@@ -26,7 +29,28 @@ internal class DeviceHttpException(val status: Int) : java.io.IOException("HTTP 
 
 private val gson = Gson()
 
-private suspend fun Call<ResponseBody>.awaitString(): String {
+private data class DevicePayload(val json: String, val session: PrefsHelper.LifeSession?)
+
+private suspend fun Call<ResponseBody>.awaitString(): DevicePayload {
+    val request = request()
+    val form = request.body as? FormBody
+    fun authField(name: String): String? = request.url.queryParameter(name)
+        ?: form?.let { body -> (0 until body.size).firstOrNull { body.name(it) == name }?.let(body::value) }
+    val token = authField("loginCode")
+    val session = PrefsHelper.lifeSession(token, authField("userId"))
+    if (!token.isNullOrBlank() && session == null) throw CancellationException("Device account changed")
+    val json = try { awaitBody() } catch (error: Exception) {
+        if (error is DeviceHttpException && DeviceSession.isExpired(error.status) && session != null) {
+            DeviceSession.expire(session)
+            throw DeviceSessionExpired()
+        }
+        ensureCurrentSession(session)
+        throw error
+    }
+    return DevicePayload(json, session)
+}
+
+private suspend fun Call<ResponseBody>.awaitBody(): String {
     return suspendCancellableCoroutine { cont ->
         cont.invokeOnCancellation { this.cancel() }
         this.enqueue(object : Callback<ResponseBody> {
@@ -55,32 +79,32 @@ private suspend fun Call<ResponseBody>.awaitString(): String {
     }
 }
 
-private suspend fun <T> parse(json: String, dataClass: Class<T>): BaseResponse<T> = withContext(Dispatchers.Default) {
+private suspend fun <T> parse(payload: DevicePayload, dataClass: Class<T>): BaseResponse<T> = withContext<BaseResponse<T>>(Dispatchers.Default) {
         try {
-        val obj = JsonParser.parseString(json).asJsonObject
+        val obj = JsonParser.parseString(payload.json).asJsonObject
         val success = obj.get("success")?.let { if (it.isJsonNull) false else it.asBoolean } ?: false
         val errorCode = obj.get("errorCode")?.let { if (it.isJsonNull) 0 else it.asInt } ?: 0
         val errorMessage = obj.get("errorMessage")?.let { if (it.isJsonNull) null else it.asString }
         val msg = obj.get("msg")?.let { if (it.isJsonNull) null else it.asString }
         val dataElement = obj.get("data")
-        val data: T? = if (dataElement != null && !dataElement.isJsonNull) {
+        val data: T? = if (!DeviceSession.isExpired(success, errorCode, errorMessage, msg) && dataElement != null && !dataElement.isJsonNull) {
             gson.fromJson(dataElement, dataClass)
         } else null
         BaseResponse(success, data, errorCode, errorMessage, msg)
     } catch (e: Exception) {
         BaseResponse(false, null, -1, "服务响应格式异常", null)
     }
-}
+}.checkSession(payload.session)
 
-private suspend fun <T> parseList(json: String, elementClass: Class<T>): BaseResponse<List<T>> = withContext(Dispatchers.Default) {
+private suspend fun <T> parseList(payload: DevicePayload, elementClass: Class<T>): BaseResponse<List<T>> = withContext<BaseResponse<List<T>>>(Dispatchers.Default) {
         try {
-        val obj = JsonParser.parseString(json).asJsonObject
+        val obj = JsonParser.parseString(payload.json).asJsonObject
         val success = obj.get("success")?.let { if (it.isJsonNull) false else it.asBoolean } ?: false
         val errorCode = obj.get("errorCode")?.let { if (it.isJsonNull) 0 else it.asInt } ?: 0
         val errorMessage = obj.get("errorMessage")?.let { if (it.isJsonNull) null else it.asString }
         val msg = obj.get("msg")?.let { if (it.isJsonNull) null else it.asString }
         val dataElement = obj.get("data")
-        val data: List<T>? = if (dataElement != null && !dataElement.isJsonNull && dataElement.isJsonArray) {
+        val data: List<T>? = if (!DeviceSession.isExpired(success, errorCode, errorMessage, msg) && dataElement != null && dataElement.isJsonArray) {
             val result = mutableListOf<T>()
             for (item in dataElement.asJsonArray) {
                 result.add(gson.fromJson(item, elementClass))
@@ -90,6 +114,21 @@ private suspend fun <T> parseList(json: String, elementClass: Class<T>): BaseRes
         BaseResponse(success, data, errorCode, errorMessage, msg)
     } catch (e: Exception) {
         BaseResponse(false, null, -1, "服务响应格式异常", null)
+    }
+}.checkSession(payload.session)
+
+private suspend fun <T> BaseResponse<T>.checkSession(session: PrefsHelper.LifeSession?): BaseResponse<T> {
+    if (session != null && DeviceSession.isExpired(success, errorCode, errorMessage, msg)) {
+        DeviceSession.expire(session)
+        throw DeviceSessionExpired()
+    }
+    ensureCurrentSession(session)
+    return this
+}
+
+private fun ensureCurrentSession(session: PrefsHelper.LifeSession?) {
+    if (session != null && session != PrefsHelper.lifeSession(session.token, session.user)) {
+        throw CancellationException("Device account changed")
     }
 }
 

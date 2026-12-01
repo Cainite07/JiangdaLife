@@ -1,7 +1,5 @@
 package cn.mudlife.app.api
 
-import cn.mudlife.app.utils.DiagnosticService
-import cn.mudlife.app.BuildConfig
 import cn.mudlife.app.utils.PrefsHelper
 import okhttp3.Interceptor
 import okhttp3.RequestBody
@@ -16,34 +14,36 @@ object NetworkModule {
     private var accountId: String = ""
     private var projectId: String = ""
     private var telephone: String = ""
-    private val projectAccounts = mutableMapOf<String, String>()
+    private var projectAccounts: Map<String, String> = emptyMap()
 
+    @Synchronized
     fun setProjectAccounts(map: Map<String, String>) {
-        synchronized(projectAccounts) {
-            projectAccounts.clear()
-            projectAccounts.putAll(map)
-        }
+        projectAccounts = map.toMap()
     }
 
+    @Synchronized
+    fun saveProjectAccounts(expectedLogin: String, map: Map<String, String>): Boolean {
+        if (expectedLogin != loginCode || !PrefsHelper.saveProjectAccounts(expectedLogin, map)) return false
+        setProjectAccounts(map)
+        return true
+    }
+
+    @Synchronized
     fun getAccountIdForProject(pid: String?): String? {
         if (pid.isNullOrBlank()) return accountId.ifEmpty { null }
-        return synchronized(projectAccounts) {
-            projectAccounts[pid] ?: if (pid == projectId) accountId.ifEmpty { null } else null
-        }
+        return projectAccounts[pid] ?: accountId.takeIf { pid == projectId && it.isNotEmpty() }
     }
 
     /** 从 SharedPreferences 恢复登录态 */
-    fun restoreFromPrefs(): Boolean {
-        loginCode = PrefsHelper.loginCode
-        userId = PrefsHelper.userId
-        accountId = PrefsHelper.accountId
-        projectId = PrefsHelper.projectId
-        telephone = PrefsHelper.telephone
-        val savedAccounts = PrefsHelper.getProjectAccounts()
-        setProjectAccounts(savedAccounts)
-        return loginCode.isNotEmpty()
+    @Synchronized
+    fun restoreFromPrefs(): Boolean = synchronized(PrefsHelper) {
+        updateAuth(PrefsHelper.loginCode, PrefsHelper.userId, PrefsHelper.accountId,
+            PrefsHelper.projectId, PrefsHelper.telephone)
+        setProjectAccounts(PrefsHelper.getProjectAccounts())
+        loginCode.isNotEmpty()
     }
 
+    @Synchronized
     fun updateAuth(
         loginCode: String,
         userId: String,
@@ -59,17 +59,17 @@ object NetworkModule {
         this.telephone = telephone
     }
 
-    val currentProjectId: String get() = projectId
-
+    @Synchronized
     fun clearAuth() {
         loginCode = ""
         userId = ""
         accountId = ""
         projectId = ""
         telephone = ""
-        synchronized(projectAccounts) { projectAccounts.clear() }
+        projectAccounts = emptyMap()
     }
 
+    @Synchronized
     fun authFields(overrideProjectId: String? = null): Map<String, String> {
         val pid = if (!overrideProjectId.isNullOrBlank() && overrideProjectId != "0" && overrideProjectId != "null") {
             overrideProjectId
@@ -93,34 +93,28 @@ object NetworkModule {
         return map
     }
 
-    private val authInterceptor = Interceptor { chain ->
+    // Retrofit captures these query fields when the business call is created, before dispatch.
+    @Synchronized
+    internal fun queryAuth(requestProject: String? = null, requestAccount: String? = null): Map<String, String> {
+        if (loginCode.isEmpty()) return emptyMap()
+        return buildMap {
+            put("loginCode", loginCode)
+            put("userId", userId)
+            put("telephone", telephone)
+            put("phoneSystem", "android")
+            put("version", ServiceCompatibility.DEVICE)
+            if (requestProject == null && projectId.isNotEmpty()) put("projectId", projectId)
+            if (requestAccount == null) {
+                val matched = if (requestProject.isNullOrBlank() || requestProject == "0" || requestProject == "null")
+                    accountId else getAccountIdForProject(requestProject)
+                if (!matched.isNullOrEmpty()) put("accountId", matched)
+            }
+        }
+    }
+
+    private val singleSendInterceptor = Interceptor { chain ->
         val originalRequest = chain.request()
-        val originalUrl = originalRequest.url
-
-        if (loginCode.isNotEmpty() && originalRequest.method == "GET" && !originalUrl.encodedPath.contains("verification")) {
-            val urlBuilder = originalUrl.newBuilder()
-                .addQueryParameter("loginCode", loginCode)
-                .addQueryParameter("userId", userId)
-                .addQueryParameter("telephone", telephone)
-                .addQueryParameter("phoneSystem", "android")
-                .addQueryParameter("version", ServiceCompatibility.DEVICE)
-
-            // 账户与账单接口按目标项目精准注入 accountId
-            val reqProjectId = originalUrl.queryParameter("projectId")
-            val targetAid = if (!reqProjectId.isNullOrBlank() && reqProjectId != "0" && reqProjectId != "null") {
-                getAccountIdForProject(reqProjectId).orEmpty()
-            } else {
-                accountId
-            }
-            if (originalUrl.queryParameter("accountId") == null && targetAid.isNotEmpty()) {
-                urlBuilder.addQueryParameter("accountId", targetAid)
-            }
-            if (originalUrl.queryParameter("projectId") == null && projectId.isNotEmpty()) {
-                urlBuilder.addQueryParameter("projectId", projectId)
-            }
-
-            chain.proceed(originalRequest.newBuilder().url(urlBuilder.build()).build())
-        } else if (originalRequest.body != null) {
+        if (originalRequest.body != null) {
             // OkHttp can follow a 503/Retry-After: 0 even when connection retries are disabled.
             chain.proceed(originalRequest.newBuilder()
                 .method(originalRequest.method, SingleSendBody(originalRequest.body!!)).build())
@@ -132,10 +126,9 @@ object NetworkModule {
     private val okHttpClient = OkHttpClient.Builder()
         .retryOnConnectionFailure(false)
         .followRedirects(false)
-        .addInterceptor(authInterceptor)
+        .addInterceptor(singleSendInterceptor)
         .addInterceptor { chain ->
             val req = chain.request()
-            val started = android.os.SystemClock.elapsedRealtime()
             var tryCount = 0
             var resp: okhttp3.Response? = null
             var lastException: Exception? = null
@@ -155,12 +148,9 @@ object NetworkModule {
                     }
                 }
             }
-            val elapsed = android.os.SystemClock.elapsedRealtime() - started
             if (resp == null) {
-                cn.mudlife.app.utils.AppLogger.net(DiagnosticService.DEVICE, null, elapsed)
                 throw (lastException ?: java.io.IOException("Network request failed"))
             }
-            if (!resp.isSuccessful) cn.mudlife.app.utils.AppLogger.net(DiagnosticService.DEVICE, resp.code, elapsed)
             resp
         }
         .build()

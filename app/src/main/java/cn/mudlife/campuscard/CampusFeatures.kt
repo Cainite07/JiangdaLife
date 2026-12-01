@@ -32,12 +32,7 @@ object BillPolicy {
     }
 }
 data class BillPage(val records: List<Bill>, val page: Int, val pages: Int, val total: Long?)
-data class BillSummary(val income: Long?, val expenses: Long?)
 data class BillType(val id: String, val name: String)
-suspend fun SchoolApi.billSummary(month: YearMonth?): BillSummary {
-    val summary = get("/berserker-search/statistics/turnover/count", billDates(month)).getJSONObject("data")
-    return BillSummary(summary.longOrNull("income"), summary.longOrNull("expenses"))
-}
 internal fun billDates(month: YearMonth?): Map<String, String> = if (month == null) emptyMap() else mapOf("timeFrom" to month.atDay(1).toString(), "timeTo" to month.atEndOfMonth().toString())
 suspend fun SchoolApi.bills(page: Int, month: YearMonth?, type: String, size: Int = 200): BillPage {
     require(type in BillPolicy.filters.map { it.id })

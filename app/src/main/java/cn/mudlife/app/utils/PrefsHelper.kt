@@ -25,9 +25,11 @@ object PrefsHelper {
     var canStoreSessions = false
         private set
 
+    private var migrationComplete = false
+
     @Synchronized
-    fun ensureInitialized(context: Context) {
-        if (!::prefs.isInitialized) init(context)
+    fun ensureInitialized(context: Context, retryStorage: Boolean = false) {
+        if (!::prefs.isInitialized || retryStorage && (!canStoreSessions || !migrationComplete)) init(context)
     }
 
     @Synchronized
@@ -38,7 +40,7 @@ object PrefsHelper {
         val encrypted = masterKey?.let { openEncrypted(context, "mudlife_prefs", it) }
         canStoreSessions = encrypted != null
         prefs = encrypted ?: context.getSharedPreferences("jiangda_display_settings", Context.MODE_PRIVATE)
-        if (encrypted != null) migrateLegacyPreferences(context, masterKey)
+        migrationComplete = encrypted != null && migrateLegacyPreferences(context, masterKey)
     }
 
     private fun openEncrypted(context: Context, name: String, key: MasterKey): SharedPreferences? =
@@ -50,13 +52,13 @@ object PrefsHelper {
             ).also { it.all }
         }.getOrNull()
 
-    private fun migrateLegacyPreferences(context: Context, key: MasterKey) {
+    private fun migrateLegacyPreferences(context: Context, key: MasterKey): Boolean {
         val marker = "legacy_preferences_migrated"
-        if (prefs.getBoolean(marker, false)) return
+        if (prefs.getBoolean(marker, false)) return true
         val legacy = context.getSharedPreferences("linyu_prefs", Context.MODE_PRIVATE)
         val raw = legacy.all
         val encryptedLegacy = raw.keys.any { it.startsWith("__androidx_security_crypto_encrypted_prefs_") }
-        val old = if (encryptedLegacy) openEncrypted(context, "linyu_prefs", key)?.all ?: return else raw
+        val old = if (encryptedLegacy) openEncrypted(context, "linyu_prefs", key)?.all ?: return false else raw
         val lifeKeys = setOf("loginCode", "userId", "accountId", "projectId", "telephone",
             "userName", "studentNo", "schoolName", "lastDeviceName", "lastDeviceMac",
             "lastDeviceSnCode", "lastDeviceEmoji", "recentDevices", "activeOrders", "projectAccounts")
@@ -80,7 +82,9 @@ object PrefsHelper {
             }
         }
         if (importBath && legacyBathLogin) editor.putString("qzhqPhone", legacyBathPhone)
-        if (editor.commit() && old.isNotEmpty()) context.deleteSharedPreferences("linyu_prefs")
+        val saved = editor.commit()
+        if (saved && old.isNotEmpty()) context.deleteSharedPreferences("linyu_prefs")
+        return saved
     }
 
     // ── Auth ──
@@ -174,6 +178,34 @@ object PrefsHelper {
     var qzhqSessionExpired: Boolean get() = prefs.getBoolean("qzhqSessionExpired", false); set(v) = prefs.edit().putBoolean("qzhqSessionExpired", v).apply()
     val isQzhqLoggedIn: Boolean get() = qzhqLoginCode.isNotEmpty() && !qzhqSessionExpired
 
+    internal fun saveLogisticsSession(token: String, phone: String, projectId: String) {
+        check(prefs.edit().putString("qzhqLoginCode", token).putString("qzhqPhone", phone)
+            .putString("qzhqProjectId", projectId).remove("qzhqSessionExpired").commit()) {
+            "设备的安全存储不可用，请重启后重试"
+        }
+    }
+
+    internal fun clearLogisticsSession() {
+        prefs.edit().remove("qzhqLoginCode").remove("qzhqSessionExpired").apply()
+    }
+
+    internal data class LifeSession(val revision: Long, val token: String, val user: String)
+    private var lifeSessionRevision = 0L
+    val lifeSessionExpired: Boolean get() = prefs.getBoolean("lifeSessionExpired", false)
+
+    @Synchronized
+    internal fun lifeSession(token: String?, user: String?): LifeSession? =
+        if (!token.isNullOrBlank() && user != null && token == loginCode && user == userId)
+            LifeSession(lifeSessionRevision, token, user) else null
+
+    @Synchronized
+    internal fun expireLifeSession(session: LifeSession): Boolean {
+        if (session != lifeSession(session.token, session.user)) return false
+        clearLifeAccount(expired = true)
+        return true
+    }
+
+    @Synchronized
     fun saveAuth(lc: String, uid: String, aid: String, pid: String, phone: String, name: String?, sno: String? = null) {
         check(canStoreSessions) { "设备的安全存储不可用，请重启后重试" }
         if ((userId.isNotBlank() && userId != uid) || (telephone.isNotBlank() && telephone != phone)) {
@@ -181,7 +213,7 @@ object PrefsHelper {
         }
         val edit = prefs.edit().putString("loginCode", lc).putString("userId", uid)
             .putString("accountId", aid).putString("projectId", pid).putString("telephone", phone)
-            .putString("userName", name.orEmpty())
+            .putString("userName", name.orEmpty()).remove("lifeSessionExpired")
         if (!sno.isNullOrEmpty()) edit.putString("studentNo", sno)
         val prefix = orderArchivePrefix(uid, phone)
         if (prefix != null) {
@@ -196,13 +228,15 @@ object PrefsHelper {
             }
         }
         check(edit.commit())
+        lifeSessionRevision++
     }
 
     private fun orderArchivePrefix(uid: String, phone: String): String? =
         if (uid.isNotBlank() && phone.isNotBlank()) "savedDeviceOrders_${uid}_${phone}:" else null
 
     /** Keep only unresolved orders for re-verification when the same device account returns. */
-    fun clearLifeAccount() {
+    @Synchronized
+    fun clearLifeAccount(expired: Boolean = false) {
         val edit = prefs.edit()
         val prefix = orderArchivePrefix(userId, telephone)
         val orders = getActiveOrders()
@@ -218,8 +252,11 @@ object PrefsHelper {
             "lastDeviceName", "lastDeviceMac", "lastDeviceSnCode", "lastDeviceEmoji", "boundRoom", "recentDevices",
             "activeOrders", "projectAccounts", "useCode", "useCodeStatus", "useCodeLastConfirmedAt").forEach { edit.remove(it) }
         prefs.all.keys.filter { it.startsWith("startedAt_") || it.startsWith("autoDiscon_") }.forEach { edit.remove(it) }
+        if (expired) edit.putBoolean("lifeSessionExpired", true) else edit.remove("lifeSessionExpired")
         edit.apply()
+        lifeSessionRevision++
     }
+    @Synchronized
     fun clear() {
         val editor = prefs.edit()
         // 清除所有已知固定 key
@@ -232,7 +269,7 @@ object PrefsHelper {
             "qzhqLoginCode", "qzhqPhone", "qzhqProjectId",
             "qzhqRandomCode", "qzhqCustomCode", "qzhqStatus", "qzhqSessionExpired",
             // 校园卡与吹风机
-            "campusCardBalance", "campusCardBalanceTime", "useCode", "useCodeStatus", "useCodeLastConfirmedAt"
+            "campusCardBalance", "campusCardBalanceTime", "useCode", "useCodeStatus", "useCodeLastConfirmedAt", "lifeSessionExpired"
         ).forEach { editor.remove(it) }
         // 动态前缀 key 使用 getAll() 遍历删除
         prefs.all.keys.filter {
@@ -242,9 +279,12 @@ object PrefsHelper {
     }
 
     // ── 多项目账户映射 (projectId -> accountId) ──
-    fun saveProjectAccounts(map: Map<String, String>) {
+    @Synchronized
+    fun saveProjectAccounts(expectedLogin: String, map: Map<String, String>): Boolean {
+        if (expectedLogin.isBlank() || loginCode != expectedLogin) return false
         val json = gson.toJson(map)
         prefs.edit().putString("projectAccounts", json).apply()
+        return true
     }
 
     fun getProjectAccounts(): Map<String, String> {

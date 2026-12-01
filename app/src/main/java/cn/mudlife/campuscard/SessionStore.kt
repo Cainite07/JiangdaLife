@@ -18,7 +18,9 @@ class SessionStore internal constructor(context: Context, open: (Context) -> Sha
     val token: String get() = preferences?.getString("access_token", "").orEmpty()
     val hasSession: Boolean get() = token.isNotBlank()
     fun unifiedPeriod(owner: String): String = preferences?.getString("unified_period_$owner", "").orEmpty()
-    fun saveUnifiedPeriod(owner: String, value: String) { val prefs = preferences ?: return; check(prefs.edit().putString("unified_period_$owner", value).commit()) }
+    fun saveUnifiedPeriod(owner: String, value: String) {
+        preferences?.edit()?.putString("unified_period_$owner", value)?.apply()
+    }
     fun save(token: String) {
         require(token.isNotBlank() && token.length <= 16384 && !token.contains('\n'))
         val prefs = checkNotNull(preferences) { SCHOOL_STORAGE_UNAVAILABLE }
@@ -90,9 +92,9 @@ class SessionStore internal constructor(context: Context, open: (Context) -> Sha
     var brightCode: Boolean
         get() = preferences?.getBoolean("bright_code", false) ?: false
         set(value) { preferences?.edit()?.putBoolean("bright_code", value)?.apply() }
-    var billPeriod: String
+    // Older versions saved the school-only period before the unified ledger existed.
+    val billPeriod: String
         get() = preferences?.getString("bill_period_" + selectedAccount, "").orEmpty()
-        set(value) { val prefs = preferences ?: return; check(prefs.edit().putString("bill_period_" + selectedAccount, value).commit()) }
     var electricFavorites: String
         get() = preferences?.getString("electric_favorites_" + selectedAccount, "[]").orEmpty()
         set(value) { preferences?.edit()?.putString("electric_favorites_" + selectedAccount, value)?.apply() }

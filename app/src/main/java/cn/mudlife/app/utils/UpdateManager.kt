@@ -45,6 +45,10 @@ object UpdateManager {
         .callTimeout(10, TimeUnit.SECONDS)
         .build()
 
+    private val downloadClient by lazy {
+        client.newBuilder().readTimeout(12, TimeUnit.SECONDS).callTimeout(5, TimeUnit.MINUTES).build()
+    }
+
     private var cachePrepared = false
     private val updateArtifact = Regex("""mudlife_update_([0-9]+)\.apk(\.part)?""")
 
@@ -153,8 +157,7 @@ object UpdateManager {
         }
         destFile.delete()
         try {
-            val downloader = UpdateDownloader(OkHttpClient.Builder().connectTimeout(6, TimeUnit.SECONDS)
-                .readTimeout(12, TimeUnit.SECONDS).callTimeout(5, TimeUnit.MINUTES).build())
+            val downloader = UpdateDownloader(downloadClient)
             downloader.download(downloadUrls(info), destFile,
                 onProgress = { state -> withContext(Dispatchers.Main) { onProgress(state) } },
                 validate = { validateUpdate(context, it, info.versionCode) })

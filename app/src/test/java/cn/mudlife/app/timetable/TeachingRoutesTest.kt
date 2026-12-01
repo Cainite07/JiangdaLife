@@ -14,10 +14,10 @@ class TeachingRoutesTest {
     private val proxied = TeachingRoutes.PROXIED
 
     @Test fun firstEntryAndExistingBookmarks() {
-        assertEquals(TeachingRoutes.login(proxied), TeachingRoutes.initial(null))
+        assertEquals(TeachingRoutes.course(proxied), TeachingRoutes.initial(null))
         val saved = TeachingRoutes.course(proxied)
         assertEquals(saved, TeachingRoutes.initial(saved + "&term=old"))
-        assertEquals(TeachingRoutes.login(proxied), TeachingRoutes.initial(TeachingRoutes.course(direct)))
+        assertEquals(TeachingRoutes.course(proxied), TeachingRoutes.initial(TeachingRoutes.course(direct)))
     }
 
     @Test fun importsOnlyFromTheOpenAcademicRouteForTheCurrentStudent() {
@@ -25,7 +25,7 @@ class TeachingRoutesTest {
         val unknown = TeachingRoutes.course(TeachingRoutes.VPN + "http/1234567890abcdef")
         val directPage = TeachingRoutes.course(direct)
         assertNull(TeachingRoutes.bookmark(unknown))
-        assertEquals(TeachingRoutes.login(proxied), TeachingRoutes.initial(unknown))
+        assertEquals(TeachingRoutes.course(proxied), TeachingRoutes.initial(unknown))
         for (base in listOf(proxied, alternate)) {
             val page = TeachingRoutes.course(base)
             assertNull(TeachingRoutes.importSourceError(page, page + "&term=1", "student-A", "student-A"))
@@ -67,6 +67,11 @@ class TeachingRoutesTest {
         assertEquals(TeachingRoutes.login(proxied), next(proxied, proxied))
         assertNull(next(proxied, direct))
         assertNull(next(proxied, null))
+        assertEquals(TeachingRoutes.login(proxied),
+            TeachingRoutes.expiredBookmarkLogin(Uri.parse(TeachingRoutes.course(proxied)), proxied, 404))
+        assertNull(TeachingRoutes.expiredBookmarkLogin(Uri.parse(TeachingRoutes.course(proxied)), null, 404))
+        assertNull(TeachingRoutes.expiredBookmarkLogin(Uri.parse(TeachingRoutes.course(direct)), direct, 404))
+        assertNull(TeachingRoutes.expiredBookmarkLogin(Uri.parse(TeachingRoutes.course(proxied)), proxied, 503))
     }
 
     @Test fun gatewayLoginUsesSchoolAuthenticationInsteadOfWebVpnPassword() {
@@ -99,6 +104,44 @@ class TeachingRoutesTest {
         assertEquals(TeachingRoutes.AuthStep.TEACHING, TeachingRoutes.authStep(casPage(proxyCas, TeachingRoutes.login(proxied))))
         assertEquals(TeachingRoutes.AuthStep.TEACHING, TeachingRoutes.authStep(Uri.parse("$proxied/xtgl/login_slogin.html")))
         assertNull(TeachingRoutes.authStep(Uri.parse(TeachingRoutes.course(proxied))))
+    }
+
+    @Test fun importAttemptReusesEntryAndRecoversAnExpiredBookmarkOnce() {
+        val attempt = TeachingEntryAttempt()
+        val first = TeachingRoutes.initial(null)
+        assertEquals(TeachingRoutes.course(proxied), first)
+        attempt.begin(first)
+        assertNull(attempt.recoveryTarget(Uri.parse(first), 200))
+        val ready = attempt.progress(Uri.parse(first), ready = true)
+        assertEquals("第 4 步 / 共 4 步 · 核对并导入", ready?.label)
+        attempt.contentOpened()
+        assertNull(attempt.recoveryTarget(Uri.parse(first), 401))
+
+        val fromBookmark = TeachingRoutes.initial(first)
+        attempt.begin(fromBookmark)
+        val oldLogin = Uri.parse("$proxied/xtgl/login_slogin.html")
+        assertEquals("第 3 步 / 共 4 步 · 打开本科教务", attempt.progress(oldLogin, false)?.label)
+        assertEquals(TeachingRoutes.login(proxied), attempt.recoveryTarget(oldLogin, 0))
+        assertNull(attempt.recoveryTarget(oldLogin, 0))
+        assertNull(attempt.recoveryTarget(Uri.parse(fromBookmark), 401))
+    }
+
+    @Test fun repeatedAutomaticRedirectsPauseAndRetryDoesNotShareBetweenAuthSteps() {
+        val attempt = TeachingEntryAttempt()
+        val gateway = Uri.parse(TeachingRoutes.schoolGatewayLogin())
+        val teaching = casPage("https://pass.ujs.edu.cn", TeachingRoutes.login(proxied))
+        assertEquals(TeachingRoutes.AuthStep.TEACHING, TeachingRoutes.authStep(teaching))
+        attempt.begin(TeachingRoutes.initial(null))
+        assertEquals("第 2 步 / 共 4 步 · 验证学校 WebVPN", attempt.progress(gateway, false)?.label)
+        assertTrue(attempt.followAutomaticRedirect(gateway))
+        assertTrue(attempt.followAutomaticRedirect(teaching))
+        assertTrue(attempt.followAutomaticRedirect(gateway.buildUpon().appendQueryParameter("attempt", "2").build()))
+        assertFalse(attempt.followAutomaticRedirect(gateway))
+        assertTrue(attempt.paused)
+        assertFalse(attempt.followAutomaticRedirect(Uri.parse(TeachingRoutes.course(proxied))))
+        attempt.manualNavigation()
+        assertFalse(attempt.paused)
+        assertTrue(attempt.followAutomaticRedirect(gateway))
     }
 
     @Test fun gatewayCallbackSupportsTokenLoginAndMobilePortal() {

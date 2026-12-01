@@ -74,9 +74,16 @@ fun UnifiedApp(life: MainViewModel, campus: CampusViewModel) {
     var foreground by remember { mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) }
     var loggedIn by rememberSaveable { mutableStateOf(PrefsHelper.isLoggedIn) }
     var phone by rememberSaveable { mutableStateOf(PrefsHelper.telephone) }
+    val lifeExpired = life.kickedOut || PrefsHelper.lifeSessionExpired
+    LaunchedEffect(lifeExpired) {
+        if (lifeExpired) {
+            loggedIn = false
+            phone = ""
+        }
+    }
     var tab by rememberSaveable { mutableIntStateOf(0) }
     val guide = remember { PrefsHelper.accountGuide }
-    val hasAccount = loggedIn || life.isQzhqLoggedIn || campus.hasSession
+    val hasAccount = loggedIn || life.logistics.isQzhqLoggedIn || campus.hasSession
     var guideEnabled by remember { mutableStateOf(guide.enabled) }
     val replayGuide = BuildConfig.DEBUG && activity.intent.getBooleanExtra("preview_account_guide", false)
     val installedUpdate = remember(activity) {
@@ -94,7 +101,7 @@ fun UnifiedApp(life: MainViewModel, campus: CampusViewModel) {
     }) }
 
     LaunchedEffect(Unit) {
-        life.checkUpdateOnStartup()
+        life.updates.checkUpdateOnStartup()
         if (replayGuide) activity.intent.removeExtra("preview_account_guide")
         if (!guideChecked || replayGuide) {
             guideChecked = true
@@ -155,7 +162,7 @@ fun UnifiedApp(life: MainViewModel, campus: CampusViewModel) {
                     foreground = true
                     campus.resume()
                     life.setDeviceForeground(true)
-                    if (guideEnabled) life.validateQzhqSession()
+                    life.logistics.validateQzhqSession()
                 }
                 Lifecycle.Event.ON_PAUSE -> { foreground = false; campus.pause(); life.setDeviceForeground(false) }
                 else -> Unit
@@ -164,7 +171,7 @@ fun UnifiedApp(life: MainViewModel, campus: CampusViewModel) {
         lifecycle.addObserver(observer)
         if (foreground) {
             campus.resume()
-            if (guideEnabled) life.validateQzhqSession()
+            life.logistics.validateQzhqSession()
         }
         onDispose { lifecycle.removeObserver(observer); campus.pause() }
     }
@@ -192,7 +199,13 @@ fun UnifiedApp(life: MainViewModel, campus: CampusViewModel) {
                 System.currentTimeMillis() - campus.updatedAt > 60000 -> campus.refresh()
         }
     }
-    LaunchedEffect(page) { if (page == "accounts" || page == "setup") life.validateQzhqSession() }
+    LaunchedEffect(page) {
+        if (page == "accounts") {
+            if (!campus.needsLogin) campus.refresh()
+            if (!lifeExpired && loggedIn) life.refreshWallet()
+            life.logistics.validateQzhqSession(force = true)
+        } else if (page == "setup") life.logistics.validateQzhqSession()
+    }
     LaunchedEffect(page, campus.config?.feeItem) { if (page == "recharge") campus.loadRechargeRules() }
     DisposableEffect(codeVisible, foreground, campus.brightCode) {
         val enabled = codeVisible && foreground && campus.brightCode
@@ -224,11 +237,11 @@ fun UnifiedApp(life: MainViewModel, campus: CampusViewModel) {
         when {
             it == "school" && (!campus.hasSession || campus.needsLogin) -> loginSchool()
             it == "life" && !loggedIn -> loginLife()
-            it == "logistics" && !life.isQzhqLoggedIn -> logisticsLogin = true
+            it == "logistics" && !life.logistics.isQzhqLoggedIn -> logisticsLogin = true
             else -> account = it
         }
     }
-    val signedInAccounts = listOf(campus.hasSession && !campus.needsLogin, loggedIn, life.isQzhqLoggedIn).count { it }
+    val signedInAccounts = listOf(campus.hasSession && !campus.needsLogin, loggedIn, life.logistics.isQzhqLoggedIn).count { it }
     val setGuideEnabled: (Boolean) -> Unit = { enabled ->
         guide.setEnabled(enabled)
         guideEnabled = enabled
@@ -258,7 +271,7 @@ fun UnifiedApp(life: MainViewModel, campus: CampusViewModel) {
         },
         bottomBar = {
             if (page.isEmpty() && !life.isShowering) {
-                CampusNavigationBar(tab, life.updateInfo != null) { tab = it }
+                CampusNavigationBar(tab, life.updates.updateInfo != null) { tab = it }
             }
         }
     ) { insets ->
@@ -273,8 +286,8 @@ fun UnifiedApp(life: MainViewModel, campus: CampusViewModel) {
             when {
                 page == "setup" -> {
                     guideRun?.let { run -> AccountGuide(
-                        school = campus.hasSession, campus = loggedIn, logistics = life.isQzhqLoggedIn,
-                        schoolExpired = campus.needsLogin, logisticsExpired = life.qzhqSessionExpired,
+                        school = campus.hasSession, campus = loggedIn, logistics = life.logistics.isQzhqLoggedIn,
+                        schoolExpired = campus.needsLogin, logisticsExpired = life.logistics.qzhqSessionExpired,
                         presentation = run, contentInsets = insets,
                         leaving = leavingGuide, onSelect = selectAccount,
                         onContinue = { completed ->
@@ -288,10 +301,9 @@ fun UnifiedApp(life: MainViewModel, campus: CampusViewModel) {
                 }
                 page in setOf("codes", "bath", "dryer") -> Column {
                     PageTitle(when (page) { "bath" -> "洗浴使用码"; "dryer" -> "吹风机使用码"; else -> "使用码" }, back = { page = codesBack })
-                    UserScreen(phone, onLogout = {}, viewModel = life, codesOnly = true, codeKind = if (page == "codes") "all" else page, onLifeLogin = loginLife)
+                    UseCodesPage(viewModel = life, codeKind = if (page == "codes") "all" else page, onLifeLogin = loginLife)
                 }
-                page == "accounts" -> AccountPage(loggedIn, life.isQzhqLoggedIn, campus.hasSession, campus.needsLogin,
-                    life.qzhqSessionExpired, back = back, openTestTools = { showSchoolTestTools = true }, select = selectAccount)
+                page == "accounts" -> AccountPage(campus, life, loggedIn, lifeExpired, back = back, openTestTools = { showSchoolTestTools = true }, select = selectAccount)
                 page == "electric" || page == "recharge" -> Column(Modifier.fillMaxSize().padding(horizontal = 24.dp)) {
                     PageTitle(if (page == "electric") "电费" else "校园卡充值", back = back, padded = false)
                     if (!campus.hasSession || campus.needsLogin) SchoolLogin(loginSchool)
@@ -337,7 +349,7 @@ fun UnifiedApp(life: MainViewModel, campus: CampusViewModel) {
                         PageTitle("我的课表", padded = false)
                         when {
                             !campus.hasSession || campus.needsLogin -> {
-                                Text("登录学校账号后可查看自己的课表。", color = AppColors.TextSecondary)
+                                Text("第 1 步 / 共 4 步 · 登录学校账号并确认校园卡归属。教务会复用可用的登录，必要时会再要求认证。", color = AppColors.TextSecondary)
                                 TextButton(onClick = loginSchool) { Text("登录学校账号") }
                             }
                             campus.busy -> LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -353,8 +365,8 @@ fun UnifiedApp(life: MainViewModel, campus: CampusViewModel) {
                 else -> UnifiedProfile(accounts = { page = "accounts" },
                     signedInAccounts = signedInAccounts,
                     guideEnabled = guideEnabled, onGuideEnabled = setGuideEnabled,
-                    checkingUpdate = life.isCheckingUpdate, updateVersion = life.updateInfo?.versionName,
-                    checkUpdate = { life.checkUpdate(true) },
+                    checkingUpdate = life.updates.isCheckingUpdate, updateVersion = life.updates.updateInfo?.versionName,
+                    checkUpdate = { life.updates.checkUpdate(true) },
                     openPicker = { if (!theme.transitioning) appearancePicker = it },
                     pageInsets = if (edgeRoot) insets else PaddingValues(0.dp))
             }
@@ -380,7 +392,7 @@ fun UnifiedApp(life: MainViewModel, campus: CampusViewModel) {
             }
         }
     }
-    AppUpdateDialog(life)
+    AppUpdateDialog(life.updates)
     if (showGuideLocation) AlertDialog(
         onDismissRequest = { showGuideLocation = false },
         title = { Text("启动引导已关闭") },
@@ -390,11 +402,11 @@ fun UnifiedApp(life: MainViewModel, campus: CampusViewModel) {
     MudLifeToast(life.toastMessage, bottomSpacing = if (page.isEmpty() && !life.isShowering) 82.dp else 16.dp) { life.toastMessage = null }
     if (account.isNotEmpty()) {
         val selected = account
-        val connected = when (selected) { "school" -> campus.hasSession; "life" -> loggedIn; else -> life.isQzhqLoggedIn }
+        val connected = when (selected) { "school" -> campus.hasSession; "life" -> loggedIn; else -> life.logistics.isQzhqLoggedIn }
         val title = when (selected) { "school" -> "学校账号"; "life" -> "趣智校园"; else -> "趣智后勤热水" }
         AlertDialog(onDismissRequest = { account = "" }, title = { Text(title) }, text = {
             Column {
-                Text(if (selected == "logistics" && life.qzhqSessionExpired ||
+                Text(if (selected == "life" && lifeExpired || selected == "logistics" && life.logistics.qzhqSessionExpired ||
                     selected == "school" && campus.needsLogin) "登录已失效"
                     else if (connected) "已登录" else "未登录", color = AppColors.TextSecondary)
                 if (selected != "school" && connected) TextButton(onClick = { tap()
@@ -403,7 +415,7 @@ fun UnifiedApp(life: MainViewModel, campus: CampusViewModel) {
                 TextButton(onClick = { tap()
                     account = ""
                     when (selected) { "school" -> loginSchool(); "life" -> loginLife(); else -> logisticsLogin = true }
-                }) { Text(if (connected || (selected == "logistics" && life.qzhqSessionExpired)) "重新登录" else "登录") }
+                }) { Text(if (connected || (selected == "life" && lifeExpired) || (selected == "logistics" && life.logistics.qzhqSessionExpired)) "重新登录" else "登录") }
                 if (connected) TextButton(onClick = { tap(); account = ""; logout = selected }) { Text("退出登录", color = AppColors.Danger) }
             }
         }, confirmButton = { TextButton(onClick = { tap(); account = "" }) { Text("关闭") } })
@@ -428,9 +440,9 @@ fun UnifiedApp(life: MainViewModel, campus: CampusViewModel) {
         accountName = "趣智后勤热水",
         initialPhone = PrefsHelper.qzhqPhone.ifEmpty { PrefsHelper.telephone },
         onDismiss = { logisticsLogin = false },
-        onPasswordSubmit = life::loginQzhq,
-        onSmsSubmit = life::smsLoginQzhq,
-        onSendSms = life::sendQzhqSmsCode
+        onPasswordSubmit = life.logistics::loginQzhq,
+        onSmsSubmit = life.logistics::smsLoginQzhq,
+        onSendSms = life.logistics::sendQzhqSmsCode
     )
     if (pending) AlertDialog(onDismissRequest = { pending = false }, title = { Text("有待核对的充值") }, text = {
         Column {
@@ -445,13 +457,13 @@ fun UnifiedApp(life: MainViewModel, campus: CampusViewModel) {
         text = { Text(if (life.isShowering && logout == "life") "退出不会停止当前出水。" else "下次使用该账号需要重新登录。") },
         confirmButton = { TextButton(onClick = { tap()
             if (logout == "school") { campus.logout(); CookieManager.getInstance().removeAllCookies(null); CookieManager.getInstance().flush() }
-            else if (logout == "logistics") life.logoutQzhq()
-            else { life.logout(); PrefsHelper.clearLifeAccount(); loggedIn = false; phone = "" }
+            else if (logout == "logistics") life.logistics.logoutQzhq()
+            else { PrefsHelper.clearLifeAccount(); life.logout(); loggedIn = false; phone = "" }
             logout = ""
         }) { Text("退出登录") } }, dismissButton = { TextButton(onClick = { tap(); logout = "" }) { Text("取消") } })
-    if (life.kickedOut && loggedIn) AlertDialog(onDismissRequest = {}, title = { Text("趣智账号已下线") }, text = { Text("请重新登录趣智账号，校园卡仍可独立使用。") },
-        confirmButton = { TextButton(onClick = { tap(); life.logout(); PrefsHelper.loginCode = ""; loggedIn = false; phone = ""; life.kickedOut = false; page = "login" }) { Text("重新登录") } },
-        dismissButton = { TextButton(onClick = { tap(); life.logout(); PrefsHelper.loginCode = ""; loggedIn = false; phone = ""; life.kickedOut = false }) { Text("稍后") } })
+    if (life.kickedOut) AlertDialog(onDismissRequest = {}, title = { Text("趣智账号已下线") }, text = { Text("请重新登录趣智账号，校园卡仍可独立使用。") },
+        confirmButton = { TextButton(onClick = { tap(); life.kickedOut = false; loginLife() }) { Text("重新登录") } },
+        dismissButton = { TextButton(onClick = { tap(); life.kickedOut = false }) { Text("稍后") } })
 }
 
 @Composable internal fun PageTitle(title: String, back: (() -> Unit)? = null, padded: Boolean = true,
@@ -676,16 +688,25 @@ private enum class PreferencePicker(val title: String) { MODE("外观"), PALETTE
 
 @Composable private fun SectionLabel(text: String) { Text(text, fontSize = 12.sp, color = AppColors.TextSecondary, modifier = Modifier.padding(start = 14.dp, top = 20.dp, bottom = 8.dp)) }
 
-@Composable private fun AccountPage(life: Boolean, logisticsLoggedIn: Boolean, school: Boolean, schoolExpired: Boolean, logisticsExpired: Boolean,
+@Composable private fun AccountPage(campus: CampusViewModel, life: MainViewModel, loggedIn: Boolean, lifeExpired: Boolean,
     back: () -> Unit, openTestTools: () -> Unit, select: (String) -> Unit) {
+    val logistics = life.logistics
+    val schoolVerification = when {
+        campus.busy -> AccountVerification.CHECKING
+        campus.error != null -> AccountVerification.UNAVAILABLE
+        else -> AccountVerification.IDLE
+    }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 22.dp)) {
         PageTitle("账号管理", back, false)
         SettingsGroup {
-            AccountRow("学校账号", "付款码 · 余额 · 账单 · 电费", Icons.Outlined.School, school, schoolExpired) { select("school") }
+            AccountRow("学校账号", "付款码 · 余额 · 账单 · 电费", Icons.Outlined.School, campus.hasSession, campus.needsLogin,
+                verification = schoolVerification, retry = campus::refresh) { select("school") }
             HorizontalDivider(color = AppColors.Border.copy(alpha = .5f))
-            AccountRow("趣智校园", "饮水机 · 吹风机使用码", Icons.Outlined.WaterDrop, life) { select("life") }
+            AccountRow("趣智校园", "饮水机 · 吹风机使用码", Icons.Outlined.WaterDrop, loggedIn, lifeExpired,
+                verification = life.accountVerification, retry = { life.refreshWallet() }) { select("life") }
             HorizontalDivider(color = AppColors.Border.copy(alpha = .5f))
-            AccountRow("趣智后勤热水", "洗浴使用码", Icons.Outlined.Shower, logisticsLoggedIn, logisticsExpired) { select("logistics") }
+            AccountRow("趣智后勤热水", "洗浴使用码", Icons.Outlined.Shower, logistics.isQzhqLoggedIn, logistics.qzhqSessionExpired,
+                verification = logistics.accountVerification, retry = { logistics.validateQzhqSession(force = true) }) { select("logistics") }
         }
         if (BuildConfig.DEBUG) {
             Spacer(Modifier.height(20.dp))
@@ -695,7 +716,8 @@ private enum class PreferencePicker(val title: String) { MODE("外观"), PALETTE
 }
 
 @Composable internal fun AccountRow(title: String, purpose: String, icon: ImageVector, connected: Boolean,
-    expired: Boolean = false, enabled: Boolean = true, showProgress: Boolean = false, action: () -> Unit) {
+    expired: Boolean = false, enabled: Boolean = true, showProgress: Boolean = false,
+    verification: AccountVerification = AccountVerification.IDLE, retry: (() -> Unit)? = null, action: () -> Unit) {
     val context = LocalContext.current
     val signedIn = connected && !expired
     Row(Modifier.fillMaxWidth().clickable(enabled = enabled) { HapticHelper.tick(context); action() }
@@ -715,8 +737,13 @@ private enum class PreferencePicker(val title: String) { MODE("外观"), PALETTE
             Text(title, fontSize = 15.sp, fontWeight = FontWeight.Medium)
             Text(purpose, fontSize = 12.sp, color = AppColors.TextSecondary, modifier = Modifier.padding(top = 5.dp))
         }
-        Text(when { expired -> "重新登录"; signedIn -> "已登录"; else -> "去登录" }, fontSize = 12.sp,
-            color = if (signedIn && !showProgress) AppColors.TextSecondary else AppColors.Accent)
+        val status = if (expired && showProgress) "重新登录" else accountVerificationLabel(connected, expired, verification)
+        Column(horizontalAlignment = Alignment.End) {
+            Text(status, fontSize = 12.sp, color = if (signedIn && !showProgress) AppColors.TextSecondary else AppColors.Accent)
+            if (signedIn && verification == AccountVerification.UNAVAILABLE && retry != null) {
+                TextButton(onClick = retry) { Text("重试验证", fontSize = 12.sp) }
+            }
+        }
         Icon(if (showProgress && signedIn) Icons.Outlined.Check else Icons.Outlined.ChevronRight, null,
             Modifier.size(18.dp), tint = if (showProgress && signedIn) AppColors.Accent else AppColors.TextSecondary)
     }

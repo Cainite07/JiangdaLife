@@ -23,7 +23,7 @@ class PaymentOwnershipTest {
             // Simulate the original preferences becoming readable at the next startup.
             assertTrue(legacy.edit().clear().putString("lastDeviceName", "fixture device")
                 .putString("qzhqPhone", "10000000001").commit())
-            cn.mudlife.app.utils.PrefsHelper.init(context)
+            cn.mudlife.app.utils.PrefsHelper.ensureInitialized(context, retryStorage = true)
             assertEquals("fixture device", cn.mudlife.app.utils.PrefsHelper.lastDeviceName)
             assertEquals("10000000002", cn.mudlife.app.utils.PrefsHelper.qzhqPhone)
             assertFalse(context.getSharedPreferences(name, 0).contains("lastDeviceName"))
@@ -31,6 +31,29 @@ class PaymentOwnershipTest {
             context.deleteSharedPreferences(name)
             context.deleteSharedPreferences("mudlife_prefs")
             cn.mudlife.app.utils.PrefsHelper.init(androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext)
+        }
+    }
+
+    @Test fun repeatedActivityInitializationDoesNotReopenHealthyStorage() {
+        val app = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext
+        var opens = 0
+        val context = object : android.content.ContextWrapper(FixtureContext("warm_start_fixture_")) {
+            override fun getApplicationContext(): android.content.Context = this
+            override fun getSharedPreferences(name: String, mode: Int): android.content.SharedPreferences {
+                opens++
+                return super.getSharedPreferences(name, mode)
+            }
+        }
+        val prefs = cn.mudlife.app.utils.PrefsHelper
+        try {
+            prefs.init(context)
+            assertTrue(prefs.canStoreSessions)
+            assertTrue(opens > 0)
+            val initial = opens
+            repeat(3) { prefs.ensureInitialized(context, retryStorage = true) }
+            assertEquals(initial, opens)
+        } finally {
+            prefs.init(app)
         }
     }
 

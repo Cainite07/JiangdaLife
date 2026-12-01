@@ -48,7 +48,9 @@ internal object TeachingRoutes {
         val service = uri.getQueryParameter("service")?.let(Uri::parse) ?: return null
         if (uri.scheme == "https" && uri.host == "pass.ujs.edu.cn" &&
             isGatewayCallback(service)) return AuthStep.WEB_VPN
-        return AuthStep.TEACHING.takeIf { currentPage != null && page(service)?.isAcademic == true }
+        val schoolCas = uri.scheme == "https" && uri.host == "pass.ujs.edu.cn" &&
+            uri.userInfo == null && uri.port in setOf(-1, 443)
+        return AuthStep.TEACHING.takeIf { (schoolCas || currentPage != null) && page(service)?.isAcademic == true }
     }
 
     data class Page(val base: String, val path: String) {
@@ -84,14 +86,82 @@ internal object TeachingRoutes {
         return null
     }
 
-    fun initial(saved: String?) = bookmark(saved) ?: login(PROXIED)
+    fun initial(saved: String?) = bookmark(saved) ?: course(PROXIED)
 
     fun courseFromHome(uri: Uri): String? =
         page(uri)?.takeIf { it.isTeachingHomeCandidate && it.isAcademic }?.let { course(it.base) }
 
-    fun expiredBookmarkLogin(uri: Uri, expectedBase: String?): String? =
-        page(uri)?.takeIf { it.isLogin && it.base == expectedBase }?.let { login(it.base) }
+    fun expiredBookmarkLogin(uri: Uri, expectedBase: String?, httpStatus: Int = 0): String? {
+        val entry = page(uri)?.takeIf { it.isAcademic && it.base == expectedBase } ?: return null
+        val targetRejected = entry.path in setOf(COURSE_PATH, EXAM_PATH) && httpStatus in setOf(401, 403, 404)
+        return login(entry.base).takeIf { entry.isLogin || targetRejected }
+    }
 
+}
+
+internal enum class TimetableImportProgress(val step: Int, val title: String) {
+    CONNECTING(2, "连接教务入口"), WEB_VPN(2, "验证学校 WebVPN"),
+    TEACHING(3, "打开本科教务"), READY(4, "核对并导入");
+
+    val label: String get() = "第 ${step} 步 / 共 4 步 · $title"
+}
+
+internal class TeachingEntryAttempt {
+    private val redirects = TeachingAuthRedirects()
+    private var entryBase: String? = null
+    var paused = false
+        private set
+
+    fun begin(url: String) {
+        val canonical = TeachingRoutes.bookmark(url) ?: TeachingRoutes.examPage(url)
+        entryBase = canonical?.let { TeachingRoutes.page(Uri.parse(it))?.base }
+        manualNavigation()
+    }
+
+    fun manualNavigation() {
+        redirects.reset()
+        paused = false
+    }
+
+    fun followAutomaticRedirect(uri: Uri): Boolean {
+        if (!paused) paused = !redirects.allow(uri)
+        return !paused
+    }
+
+    fun recoveryTarget(uri: Uri, status: Int): String? {
+        if (paused) return null
+        val target = TeachingRoutes.expiredBookmarkLogin(uri, entryBase, status) ?: return null
+        entryBase = null
+        return target
+    }
+
+    fun contentOpened() { entryBase = null }
+
+    fun progress(uri: Uri, ready: Boolean): TimetableImportProgress? = when {
+        ready -> TimetableImportProgress.READY
+        TeachingRoutes.authStep(uri) == TeachingRoutes.AuthStep.WEB_VPN ||
+            TeachingRoutes.isGatewayCallback(uri) -> TimetableImportProgress.WEB_VPN
+        TeachingRoutes.authStep(uri) == TeachingRoutes.AuthStep.TEACHING ||
+            TeachingRoutes.isGatewayPortal(uri) ||
+            TeachingRoutes.page(uri)?.isAcademic == true -> TimetableImportProgress.TEACHING
+        else -> null
+    }
+}
+
+/** Limits repeated automatic authentication redirects without reading tickets or cookies. */
+private class TeachingAuthRedirects {
+    private val visits = mutableMapOf<Triple<TeachingRoutes.AuthStep, String?, String?>, Int>()
+
+    fun reset() = visits.clear()
+
+    fun allow(uri: Uri): Boolean {
+        val step = TeachingRoutes.authStep(uri) ?: return true
+        val route = Triple(step, uri.host, uri.encodedPath)
+        val count = visits[route] ?: 0
+        if (count >= 2) return false
+        visits[route] = count + 1
+        return true
+    }
 }
 
 /** Tracks one teaching-system visit, including authentication that returns through WebVPN. */

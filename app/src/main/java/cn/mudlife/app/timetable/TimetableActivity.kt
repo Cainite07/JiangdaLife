@@ -1,6 +1,5 @@
 package cn.mudlife.app.timetable
 
-import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.os.Build
@@ -16,8 +15,6 @@ class TimetableActivity : ComponentActivity() {
     companion object {
         const val EXTRA_ACCOUNT = "cn.mudlife.timetable.ACCOUNT"
         const val EXTRA_TERM = "cn.mudlife.timetable.TERM"
-        fun intent(context: Context, accountKey: String) =
-            Intent(context, TimetableActivity::class.java).putExtra(EXTRA_ACCOUNT, accountKey)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {

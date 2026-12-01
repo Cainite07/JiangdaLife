@@ -29,8 +29,7 @@ internal class DeviceBillStore(
     private val now: () -> Long = System::currentTimeMillis,
     private val today: () -> YearMonth = YearMonth::now,
     private val initialStart: () -> YearMonth = { today().minusMonths(26) },
-    private val betweenMonths: Long = 120L,
-    private val report: (YearMonth, Int, Boolean) -> Unit = cn.mudlife.app.utils.AppLogger::deviceBills
+    private val betweenMonths: Long = 120L
 ) {
     private val requests = AccountRequests(scope, identity)
     private var owner = emptyList<String>()
@@ -113,7 +112,6 @@ internal class DeviceBillStore(
             request { archive?.saveMonth(diskOwner, month, value) }
             cached = cached + (month to value); records = records + (month to value.entries); errors = errors - month
             if (dirtyMonths[month] == revision) dirtyMonths.remove(month)
-            report(month, value.entries.size, archive != null)
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) {
             errors = errors + (month to "设备账单同步失败，已有记录已保留")

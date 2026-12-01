@@ -1,6 +1,5 @@
 package cn.mudlife.app.data
 
-import cn.mudlife.app.utils.DiagnosticEvent
 import cn.mudlife.app.api.NetworkModule
 import cn.mudlife.app.api.getUserProjectsSafe
 import cn.mudlife.app.api.getVerificationCodeSafe
@@ -19,12 +18,12 @@ object AuthRepository {
             if (owner != PrefsHelper.loginCode) return
             if (pResp.success && !pResp.data.isNullOrEmpty()) {
                 val map = pResp.data.associate { it.projectId.toString() to it.accountId.toString() }
-                NetworkModule.setProjectAccounts(map)
-                PrefsHelper.saveProjectAccounts(map)
-                cn.mudlife.app.utils.AppLogger.record(DiagnosticEvent.PROJECT_ACCOUNTS_SYNCED)
+                NetworkModule.saveProjectAccounts(owner, map)
             }
-        } catch (cancelled: CancellationException) { throw cancelled } catch (e: Exception) {
-            cn.mudlife.app.utils.AppLogger.record(DiagnosticEvent.PROJECT_ACCOUNTS_FAILED)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // Project accounts can be refreshed after login.
         }
     }
 
@@ -38,13 +37,6 @@ object AuthRepository {
             )
             if (response.success && response.data != null) {
                 val data = response.data
-                NetworkModule.updateAuth(
-                    loginCode = data.loginCode,
-                    userId = data.userId.toString(),
-                    accountId = data.userAccount.accountId.toString(),
-                    projectId = data.userAccount.projectId.toString(),
-                    telephone = phone
-                )
                 // 持久化
                 val sno = data.userAccount.idCardNumber?.takeIf { it.isNotBlank() }
                 PrefsHelper.saveAuth(
@@ -54,6 +46,7 @@ object AuthRepository {
                     data.userAccount.name,
                     sno
                 )
+                NetworkModule.restoreFromPrefs()
                 syncUserProjects()
                 Result.success(data)
             } else {
@@ -79,10 +72,9 @@ object AuthRepository {
             if (response.success && response.data != null) {
                 val data = response.data
                 val sno = data.userAccount.idCardNumber?.takeIf { it.isNotBlank() }
-                NetworkModule.updateAuth(data.loginCode, data.userId.toString(),
-                    data.userAccount.accountId.toString(), data.userAccount.projectId.toString(), phone)
                 PrefsHelper.saveAuth(data.loginCode, data.userId.toString(),
                     data.userAccount.accountId.toString(), data.userAccount.projectId.toString(), phone, data.userAccount.name, sno)
+                NetworkModule.restoreFromPrefs()
                 syncUserProjects()
                 Result.success(data)
             } else {

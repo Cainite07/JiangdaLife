@@ -23,19 +23,6 @@ class SessionPolicyTest {
         assertFalse(RechargePolicy.allowed(null, rules))
         assertFalse(RechargePolicy.allowed(1000, null))
     }
-    @Test fun localLedgerKeepsQrExpensesAndRefundIncomeAcrossMonths() {
-        val records = listOf(
-            Bill("a", "消费", "2026-09-01 10:00", 120, "4", "", "", "", null, "2"),
-            Bill("b", "消费", "2026-10-01 10:00", 230, "1", "", "", "", null, "2"),
-            Bill("c", "退款", "2026-10-02 10:00", 80, "3", "", "", "", null, "1"),
-            Bill("d", "充值", "2026-10-03 10:00", 1000, "2", "", "", "", null, "1"))
-        assertEquals(350L, BillLedger.summary(records, null).expenses)
-        assertEquals(1080L, BillLedger.summary(records, null).income)
-        assertEquals(230L, BillLedger.summary(records, java.time.YearMonth.of(2026, 10)).expenses)
-        assertEquals(2, BillLedger.select(records, null, "2").size)
-        assertEquals(1, BillLedger.select(records, java.time.YearMonth.of(2026, 9), "").size)
-        assertNull(BillLedger.summary(records + records[0].copy(fen = null), null).expenses)
-    }
     @Test fun checkoutTokenIsScopedToOneVerifiedSchoolOrder() {
         val good = "https://ykt.ujs.edu.cn/payment/?orderid=example123&token=example-token"
         assertEquals("example123", Navigation.checkoutReference(good)?.orderId)

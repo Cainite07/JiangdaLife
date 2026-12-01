@@ -11,9 +11,9 @@ import android.content.pm.ServiceInfo
 import android.net.Uri
 import android.os.Build
 import android.os.IBinder
-import android.os.SystemClock
 import android.widget.Toast
 import cn.mudlife.app.R
+import cn.mudlife.app.api.DeviceSessionExpired
 import cn.mudlife.app.api.NetworkModule
 import cn.mudlife.app.api.closeOrderSafe
 import cn.mudlife.app.api.downRateSafe
@@ -24,9 +24,7 @@ import cn.mudlife.app.data.DeviceCommands
 import cn.mudlife.app.model.ActiveOrder
 import cn.mudlife.app.model.OrderVerification
 import cn.mudlife.app.model.verifyOrder
-import cn.mudlife.app.utils.AppLogger
 import cn.mudlife.app.utils.PrefsHelper
-import cn.mudlife.app.utils.WidgetStopStage
 import cn.mudlife.app.utils.HapticHelper
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -35,6 +33,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.UUID
@@ -91,6 +90,10 @@ class WaterWidgetControlService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (!scope.isActive) {
+            stopSelfResult(startId)
+            return START_NOT_STICKY
+        }
         latestStartId = startId
         if (running == 0) {
             try {
@@ -123,6 +126,8 @@ class WaterWidgetControlService : Service() {
                 } ?: "请求超时，请检查饮水机状态"
                 if (confirmed) HapticHelper.doubleClick(applicationContext)
                 if (message.isNotEmpty()) Toast.makeText(applicationContext, message, Toast.LENGTH_SHORT).show()
+            } catch (_: DeviceSessionExpired) {
+                Toast.makeText(applicationContext, "趣智校园登录已失效，请在江大生活重新登录", Toast.LENGTH_SHORT).show()
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -134,6 +139,20 @@ class WaterWidgetControlService : Service() {
             }
         }
         return START_NOT_STICKY
+    }
+
+    override fun onTimeout(startId: Int) = stopTimedOutService()
+
+    override fun onTimeout(startId: Int, fgsType: Int) = stopTimedOutService()
+
+    private fun stopTimedOutService() {
+        // The system deadline applies to the whole service, including newer queued commands.
+        try {
+            scope.cancel()
+        } finally {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+        }
     }
 
     override fun onDestroy() {
@@ -158,7 +177,6 @@ class WaterWidgetControlService : Service() {
         fun sameAccount(): Boolean = login == PrefsHelper.loginCode && owner == PrefsHelper.waterWidgetOwner
 
         if (!DeviceCommands.acquire(sn)) return ""
-        val startedAt = SystemClock.elapsedRealtime()
         try {
             onAccepted()
             DrinkingWaterWidget.accepted(this, command)
@@ -186,8 +204,7 @@ class WaterWidgetControlService : Service() {
                 if (!stillBound()) return "饮水机或账号已变更"
                 if (projects.isNotEmpty()) {
                     val merged = PrefsHelper.getProjectAccounts() + projects
-                    NetworkModule.setProjectAccounts(merged)
-                    PrefsHelper.saveProjectAccounts(merged)
+                    if (!NetworkModule.saveProjectAccounts(login, merged)) return "账号已变更，请重新点击"
                 }
             }
             if (NetworkModule.getAccountIdForProject(project).isNullOrBlank()) return "该设备的项目账户暂不可用"
@@ -196,7 +213,7 @@ class WaterWidgetControlService : Service() {
             // The widget carries the exact order shown at tap time, and local orders belong to the current account.
             // Keep a server lookup for legacy or not-yet-confirmed records with no known order number.
             if (stopping && savedProject != null && command.expectedOrder != null && stillBound()) {
-                return stop(command, command.expectedOrder, auth, startedAt, ::sameAccount, onConfirmed)
+                return stop(command, command.expectedOrder, auth, ::sameAccount, onConfirmed)
             }
             val showSwitch = { DrinkingWaterWidget.switchingWater(this, command) }
             val response = DeviceCommands.afterWaterStop(owner, sn, { !stopping && stillBound() }, showSwitch) {
@@ -214,7 +231,7 @@ class WaterWidgetControlService : Service() {
                 if (state != OrderVerification.ACTIVE || response.data?.isOwner != true || orderNo.isBlank() ||
                     (!saved?.orderNo.isNullOrBlank() && saved?.orderNo != orderNo)
                 ) return "暂时无法确认当前订单，请检查设备"
-                return stop(command, orderNo, auth, startedAt, ::sameAccount, onConfirmed)
+                return stop(command, orderNo, auth, ::sameAccount, onConfirmed)
             }
             val startingDevice = requireNotNull(info)
             val record = ActiveOrder(sn, orderNo, startingDevice.displayName, startingDevice.macAddress,
@@ -249,18 +266,16 @@ class WaterWidgetControlService : Service() {
     }
 
     private suspend fun stop(
-        command: Command, orderNo: String, auth: Map<String, String>, startedAt: Long,
+        command: Command, orderNo: String, auth: Map<String, String>,
         sameAccount: () -> Boolean, onConfirmed: () -> Unit
     ): String {
         val sn = command.sn
         var rejected: String? = null
         val confirmed = DeviceCommands.confirmWidgetClose(service, sn, orderNo, auth) {
-            AppLogger.waterWidgetStop(WidgetStopStage.SENT, SystemClock.elapsedRealtime() - startedAt)
             try {
                 val close = service.closeOrderSafe(snCode = sn, orderNo = orderNo, auth = auth)
                 val accepted = close.success || close.errorCode == 307 || close.displayMessage?.contains("已在") == true
                 if (accepted) {
-                    AppLogger.waterWidgetStop(WidgetStopStage.ACCEPTED, SystemClock.elapsedRealtime() - startedAt)
                     DrinkingWaterWidget.stopSubmitted(this, command)
                 } else {
                     rejected = close.displayMessage ?: "关水请求失败，请重试"
@@ -273,11 +288,9 @@ class WaterWidgetControlService : Service() {
             }
         }
         if (!confirmed || !clearRecord(sn, sameAccount)) {
-            AppLogger.waterWidgetStop(WidgetStopStage.UNCONFIRMED, SystemClock.elapsedRealtime() - startedAt)
             return rejected ?: "尚未确认关水，请检查饮水机"
         }
         DeviceCommands.recordWaterStop(command.owner, sn)
-        AppLogger.waterWidgetStop(WidgetStopStage.CONFIRMED, SystemClock.elapsedRealtime() - startedAt)
         onConfirmed()
         return "已停止出水"
     }

@@ -1,6 +1,5 @@
 package cn.mudlife.app.ui
 
-import cn.mudlife.app.utils.DiagnosticEvent
 import android.os.SystemClock
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -8,12 +7,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import cn.mudlife.app.api.DeviceSession
 import cn.mudlife.app.api.NetworkModule
 import cn.mudlife.app.api.closeOrderSafe
 import cn.mudlife.app.api.downRateSafe
 import cn.mudlife.app.api.getUserProjectsSafe
 import cn.mudlife.app.api.getDeviceInfoSafe
-import cn.mudlife.app.api.QzhqNetwork
 import cn.mudlife.app.api.getUseCodeSafe
 import cn.mudlife.app.api.setUseCodeSafe
 import cn.mudlife.app.api.updateUseCodeStatusSafe
@@ -21,9 +20,6 @@ import cn.mudlife.app.api.generateUseCodeSafe
 import cn.mudlife.app.api.getWalletSafe
 import cn.mudlife.app.api.queryUsingSafe
 import cn.mudlife.app.model.ActiveOrder
-import cn.mudlife.app.model.BathCode
-import cn.mudlife.app.model.QzhqProject
-import cn.mudlife.app.model.QzhqUseCodeData
 import cn.mudlife.app.model.UseCodeData
 import cn.mudlife.app.model.DeviceInfo
 import cn.mudlife.app.model.WalletData
@@ -50,6 +46,9 @@ class MainViewModel(
 ) : ViewModel() {
 
     var walletInfo by mutableStateOf<WalletData?>(null)
+    private var walletJob: Job? = null
+    internal var accountVerification by mutableStateOf(AccountVerification.IDLE)
+        private set
     private var lastWalletOwner: String? = null
     private var lastWalletRequestAt = 0L
 
@@ -95,8 +94,6 @@ class MainViewModel(
     private var accountGeneration = 0L
     private val lifeRequests = AccountRequests(viewModelScope) { listOf(PrefsHelper.loginCode, PrefsHelper.userId) }
     internal val deviceBills = DeviceBillStore(viewModelScope)
-    private val bathRequests = AccountRequests(viewModelScope) { listOf(PrefsHelper.qzhqLoginCode, PrefsHelper.qzhqPhone.ifEmpty { PrefsHelper.telephone }) }
-    private var bathLoginJob: Job? = null
     private var refreshJob: Job? = null
     private var refreshGeneration = 0L
     var isRefreshing by mutableStateOf(false); private set
@@ -135,39 +132,9 @@ class MainViewModel(
     var isRollingUseCode by mutableStateOf(false)
     var showDryerCodeModal by mutableStateOf(false)
 
-    // ── 国内免翻墙检查更新架构 ──
-    var isCheckingUpdate by mutableStateOf(false)
-    var updateInfo by mutableStateOf<cn.mudlife.app.utils.UpdateInfo?>(null)
-    var showUpdateDialog by mutableStateOf(false)
-    var isDownloadingUpdate by mutableStateOf(false)
-    var updateDownload by mutableStateOf(cn.mudlife.app.utils.UpdateDownloadProgress())
-        private set
-    var updateError by mutableStateOf<String?>(null); private set
+    internal val updates = AppUpdateState(viewModelScope, notify = { toastMessage = it })
 
-    var qzhqUseCodeData by mutableStateOf<QzhqUseCodeData?>(null)
-        private set
-    var qzhqSessionExpired by mutableStateOf(PrefsHelper.qzhqSessionExpired)
-        private set
-    var isQzhqLoggedIn by mutableStateOf(PrefsHelper.isQzhqLoggedIn)
-        private set
-    var qzhqLoading by mutableStateOf(false)
-        private set
-    var qzhqCodeError by mutableStateOf<String?>(null)
-        private set
-    var qzhqProjectId by mutableStateOf(PrefsHelper.qzhqProjectId)
-        private set
-    var qzhqProjects by mutableStateOf<List<QzhqProject>>(emptyList())
-        private set
-    var qzhqProjectsError by mutableStateOf(false)
-        private set
-    var qzhqPrefix by mutableStateOf("")
-        private set
-
-    fun rememberQzhqPrefix(value: String) {
-        if (!isQzhqLoggedIn || qzhqUseCodeData?.isSet != true || !BathCode.isPrefix(value)) return
-        if (PrefsHelper.saveBathPrefix(qzhqProjectId, value)) qzhqPrefix = value
-        else toastMessage = "前五位保存失败，请重试"
-    }
+    internal val logistics = LogisticsState(viewModelScope) { toastMessage = it }
 
     fun initManagers() {
         if (managersInitialized) return
@@ -266,10 +233,8 @@ class MainViewModel(
                     refreshDeviceStatus(info.snCode, info.projectId?.toString())
                 } else {
                     toastMessage = resp.displayMessage ?: "未找到该设备"
-                    checkKick(resp.displayMessage)
                 }
             } catch (cancelled: CancellationException) { throw cancelled } catch (e: Exception) {
-                checkKickEx(e)
                 val msg = e.message ?: ""
                 toastMessage = if (msg.contains("Unable to resolve host", ignoreCase = true) ||
                     msg.contains("No address associated", ignoreCase = true) ||
@@ -278,29 +243,6 @@ class MainViewModel(
                     "网络连接失败，请检查网络设置"
                 } else {
                     "查询设备失败"
-                }
-            }
-        }
-    }
-
-    // ── 点击设备 ──
-    fun fetchDeviceInfo(mac: String) {
-        deviceLookupJob?.cancel()
-        deviceLookupJob = lifeRequests.launch {
-            try {
-                val resp = request { NetworkModule.apiService.getDeviceInfoSafe(mac) }
-                if (resp.success && resp.data != null) {
-                    selectedDevice = resp.data; showDeviceDetail = true
-                    refreshDeviceStatus(resp.data.snCode, resp.data.projectId?.toString())
-                } else checkKick(resp.displayMessage)
-            } catch (cancelled: CancellationException) { throw cancelled } catch (e: Exception) {
-                checkKickEx(e)
-                val msg = e.message ?: ""
-                if (msg.contains("Unable to resolve host", ignoreCase = true) ||
-                    msg.contains("No address associated", ignoreCase = true) ||
-                    msg.contains("Network is unreachable", ignoreCase = true) ||
-                    msg.contains("Failed to connect", ignoreCase = true)) {
-                    toastMessage = "网络连接失败，请检查网络设置"
                 }
             }
         }
@@ -420,11 +362,10 @@ class MainViewModel(
                 if (devPid != null && NetworkModule.getAccountIdForProject(devPid) == null) {
                     try {
                         val pResp = deviceService.getUserProjectsSafe()
+                        if (login != PrefsHelper.loginCode || session != deviceSessionGeneration) return@launch
                         if (pResp.success && !pResp.data.isNullOrEmpty()) {
                             val map = pResp.data.associate { it.projectId.toString() to it.accountId.toString() }
-                            NetworkModule.setProjectAccounts(map)
-                            PrefsHelper.saveProjectAccounts(map)
-                            cn.mudlife.app.utils.AppLogger.record(DiagnosticEvent.DEVICE_PROJECT_ACCOUNTS_SYNCED)
+                            NetworkModule.saveProjectAccounts(login, map)
                         }
                     } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) {}
                 }
@@ -433,6 +374,7 @@ class MainViewModel(
                     return@launch
                 }
                 val devAuth = NetworkModule.authFields(overrideProjectId = devPid)
+                if (devAuth["loginCode"] != login) return@launch
 
                 val existing = DeviceCommands.afterWaterStop(waterOwner, snCode, canSwitch, showSwitch) {
                     deviceService.queryUsingSafe(snCode = snCode, auth = devAuth)
@@ -451,7 +393,6 @@ class MainViewModel(
                 }
                 if (status == OrderVerification.UNKNOWN) {
                     toastMessage = existing.displayMessage ?: "暂时无法确认设备或订单归属，请重试"
-                    checkKick(existing.displayMessage)
                     return@launch
                 }
                 if (status == OrderVerification.ACTIVE) {
@@ -495,8 +436,7 @@ class MainViewModel(
                     val msg = resp.displayMessage ?: "开始失败"
                     showerError = msg
                     toastMessage = "出水失败: $msg"
-                    cn.mudlife.app.utils.AppLogger.record(DiagnosticEvent.DEVICE_START_REJECTED)
-                    checkKick(resp.displayMessage); return@launch
+                    return@launch
                 }
 
                 val opened = DeviceCommands.confirmOpen(deviceService, snCode, devAuth, resp.data)
@@ -504,7 +444,6 @@ class MainViewModel(
                     // 开阀确认失败，退出并提示
                     showerError = "开阀未确认成功，请确认设备是否已开启"
                     toastMessage = "开阀未确认，请检查水机或网络重试"
-                    cn.mudlife.app.utils.AppLogger.record(DiagnosticEvent.DEVICE_START_UNCONFIRMED)
                     return@launch
                 }
 
@@ -517,7 +456,6 @@ class MainViewModel(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (e: Exception) {
-                checkKickEx(e)
                 val msg = e.message ?: "网络错误"
                 if (!isShowering) {
                     showerError = msg
@@ -704,16 +642,14 @@ class MainViewModel(
                 // 1. 发送关阀指令
                 val close = deviceService.closeOrderSafe(snCode = snCode, orderNo = orderNo, auth = devAuth)
                 if (!close.success) {
-                    checkKick(close.displayMessage)
                     // A request already in progress still requires confirmation.
                     if (close.errorCode != 307 && close.displayMessage?.contains("已在") != true) {
                         toastMessage = close.displayMessage ?: "关闭失败，请重试"
-                        cn.mudlife.app.utils.AppLogger.record(DiagnosticEvent.DEVICE_STOP_REJECTED)
                         return@launch
                     }
                 }
 
-                val closedOk = DeviceCommands.confirmClose(deviceService, snCode, orderNo, devAuth, ::checkKick)
+                val closedOk = DeviceCommands.confirmClose(deviceService, snCode, orderNo, devAuth)
 
                 // 3. 关阀确认成功后：先立即退出（不阻塞），后台异步等账单结算后弹金额
                 if (closedOk) {
@@ -732,13 +668,11 @@ class MainViewModel(
                 } else {
                     showerError = "关水未确认，请检查水机或重试"
                     toastMessage = "关水未确认成功，请再次点击或检查水机"
-                    cn.mudlife.app.utils.AppLogger.record(DiagnosticEvent.DEVICE_STOP_UNCONFIRMED)
                     isStopping = false
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (e: Exception) {
-                checkKickEx(e)
                 toastMessage = "停止用水失败，请检查网络后重试"
             } finally {
                 if (session == deviceSessionGeneration && isShowering && !showAutoCloseDialog && showerSnCode == snCode) {
@@ -771,6 +705,7 @@ class MainViewModel(
     fun logout() {
         deviceBills.clear()
         lastWalletOwner = null
+        accountVerification = AccountVerification.IDLE
         accountGeneration++
         deviceSessionGeneration++
         startDeviceJob?.cancel()
@@ -854,32 +789,21 @@ class MainViewModel(
 
 
 
-    // ── 挤号 ──
-    private fun checkKick(msg: String?) {
-        if (msg.isNullOrEmpty()) return
-        val isRealKick = msg.contains("被挤下线") ||
-                msg.contains("账号已在其他设备") ||
-                msg.contains("在其他设备登录") ||
-                msg.contains("在另一台设备登录") ||
-                msg.contains("token失效") ||
-                msg.contains("token过期")
-        if (isRealKick) {
-            cn.mudlife.app.utils.AppLogger.record(DiagnosticEvent.ACCOUNT_KICKED)
-            logout()
-            PrefsHelper.clearLifeAccount()
-            kickedOut = true
-        }
-    }
-    private fun checkKickEx(e: Exception) {
-        if (e is cn.mudlife.app.api.DeviceHttpException && e.status == 401) {
-            cn.mudlife.app.utils.AppLogger.record(DiagnosticEvent.ACCOUNT_HTTP_EXPIRED)
-            logout()
-            PrefsHelper.clearLifeAccount()
-            kickedOut = true
+    init {
+        viewModelScope.launch {
+            DeviceSession.expirations.collect { revision ->
+                if (revision != 0L && PrefsHelper.lifeSessionExpired) {
+                    logout()
+                    kickedOut = true
+                }
+            }
         }
     }
 
     fun lifeAccountAuthenticated() {
+        kickedOut = false
+        walletJob?.cancel()
+        accountVerification = AccountVerification.IDLE
         deviceBills.clear()
         lifeRequests.invalidate()
         walletInfo = null; useCodeData = null
@@ -893,23 +817,23 @@ class MainViewModel(
     }
 
     fun refreshWallet(): Job {
+        walletJob?.takeIf { it.isActive }?.let { return it }
+        if (!PrefsHelper.isLoggedIn) return Job().apply { complete() }
         lastWalletOwner = PrefsHelper.userId
         lastWalletRequestAt = SystemClock.elapsedRealtime()
         return lifeRequests.launch {
-            try {
-                val resp = request { NetworkModule.apiService.getWalletSafe() }
-                if (resp.success) walletInfo = resp.data else checkKick(resp.displayMessage)
-            } catch (cancelled: CancellationException) { throw cancelled } catch (e: Exception) {
-                checkKickEx(e)
-                val msg = e.message ?: ""
-                if (msg.contains("Unable to resolve host", ignoreCase = true) ||
-                    msg.contains("No address associated", ignoreCase = true) ||
-                    msg.contains("Network is unreachable", ignoreCase = true) ||
-                    msg.contains("Failed to connect", ignoreCase = true)) {
+            verifyAccount(status = { accountVerification = it }, onFailure = { error ->
+                val message = error.message.orEmpty()
+                if (listOf("Unable to resolve host", "No address associated", "Network is unreachable", "Failed to connect")
+                        .any { message.contains(it, ignoreCase = true) }) {
                     toastMessage = "网络连接失败，请检查网络设置"
                 }
+            }) {
+                val response = request { NetworkModule.apiService.getWalletSafe() }
+                if (response.success) walletInfo = response.data
+                response.success
             }
-        }
+        }.also { walletJob = it }
     }
 
     fun loadUseCode(): Job {
@@ -1036,7 +960,6 @@ class MainViewModel(
                 }
                 val serverData = confirmedData
                 if (serverData == null) {
-                    cn.mudlife.app.utils.AppLogger.record(DiagnosticEvent.USE_CODE_UNCONFIRMED)
                     toastMessage = "服务器尚未同步新码，请稍后重试"
                     return@launch
                 }
@@ -1058,338 +981,13 @@ class MainViewModel(
         }
     }
 
-    private var checkedAtStartup = false
-    private var manualUpdateRequested = false
-
-    fun checkUpdateOnStartup() {
-        if (checkedAtStartup) return
-        checkedAtStartup = true
-        checkUpdate()
-    }
-
-    fun checkUpdate(isManual: Boolean = false) {
-        if (isManual && updateInfo != null) {
-            showUpdateDialog = true
-            return
-        }
-        if (isManual) manualUpdateRequested = true
-        if (isCheckingUpdate) return
-        isCheckingUpdate = true
-        viewModelScope.launch {
-            try {
-                val result = cn.mudlife.app.utils.UpdateManager.checkUpdate()
-                val info = result.getOrNull()
-                if (info?.hasUpdate == true) {
-                    updateInfo = info
-                    if (manualUpdateRequested) showUpdateDialog = true
-                } else if (manualUpdateRequested && info != null) {
-                    toastMessage = if (info.versionCode < cn.mudlife.app.BuildConfig.VERSION_CODE)
-                        "当前安装版高于已发布版本" else "当前已是最新版本"
-                } else if (manualUpdateRequested) {
-                    toastMessage = "检测更新失败，请检查网络后重试"
-                }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                if (manualUpdateRequested) toastMessage = "检测更新失败，请稍后重试"
-            } finally {
-                isCheckingUpdate = false
-                manualUpdateRequested = false
-            }
-        }
-    }
-
-    fun closeUpdateDialog() {
-        if (!isDownloadingUpdate) {
-            showUpdateDialog = false
-        }
-    }
-
-    fun startDownloadUpdate(context: android.content.Context) {
-        val info = updateInfo ?: return
-        if (isDownloadingUpdate) return
-        viewModelScope.launch {
-            isDownloadingUpdate = true
-            updateDownload = cn.mudlife.app.utils.UpdateDownloadProgress()
-            updateError = null
-            try {
-                val result = cn.mudlife.app.utils.UpdateManager.downloadApk(context, info) { progress ->
-                    updateDownload = progress
-                }
-                if (result.isSuccess) {
-                    val file = result.getOrNull()
-                    if (file != null) {
-                        cn.mudlife.app.utils.UpdateManager.installApk(context, file).fold(
-                            onSuccess = { showUpdateDialog = false },
-                            onFailure = { updateError = it.message ?: "无法打开安装器，请稍后重试" }
-                        )
-                    } else {
-                        updateError = "安装包解析异常"
-                    }
-                } else {
-                    updateError = result.exceptionOrNull()?.message ?: "安装包下载失败，请稍后重试"
-                }
-            } catch (_: Exception) {
-                updateError = "下载更新异常，请稍后重试"
-            } finally {
-                isDownloadingUpdate = false
-            }
-        }
-    }
-
-    // ── 后勤洗浴使用码控制 (江大专区) ──
-    private var bathCodeJob: Job? = null
-    private var bathProjectsJob: Job? = null
-    private var bathCheckedAt = 0L
-
-    init {
-        viewModelScope.launch {
-            QzhqNetwork.invalidSessions.collect { token ->
-                if (token.isNotBlank() && token == PrefsHelper.qzhqLoginCode && PrefsHelper.qzhqSessionExpired) {
-                    qzhqSessionExpired = true
-                    isQzhqLoggedIn = false
-                    qzhqUseCodeData = null
-                }
-            }
-        }
-    }
-
-    fun validateQzhqSession() {
-        if (!PrefsHelper.isQzhqLoggedIn || bathCodeJob?.isActive == true) return
-        val now = android.os.SystemClock.elapsedRealtime()
-        if (bathCheckedAt != 0L && now - bathCheckedAt < 60_000L) return
-        bathCheckedAt = now
-        loadQzhqUseCode()
-    }
-
-    fun logoutQzhq() {
-        bathLoginJob?.cancel()
-        PrefsHelper.qzhqLoginCode = ""
-        PrefsHelper.qzhqSessionExpired = false
-        isQzhqLoggedIn = false
-        qzhqSessionExpired = false
-        resetBathSelection()
-    }
-
-    private fun resetBathSelection() {
-        bathRequests.invalidate()
-        bathCheckedAt = 0L
-        qzhqProjectId = PrefsHelper.qzhqProjectId
-        qzhqProjects = emptyList()
-        qzhqProjectsError = false
-        qzhqLoading = false
-        qzhqUseCodeData = null
-        qzhqPrefix = ""
-        qzhqCodeError = null
-    }
-
-    fun loadQzhqProjects() {
-        if (!isQzhqLoggedIn || qzhqProjects.isNotEmpty() || bathProjectsJob?.isActive == true) return
-        val homeProject = PrefsHelper.qzhqProjectId
-        qzhqProjectsError = false
-        bathProjectsJob = bathRequests.launch {
-            try {
-                val response = request { QzhqNetwork.getProjectGroup(homeProject) }
-                qzhqProjects = if (response.isSuccess) response.data.orEmpty()
-                    .filter { it.id > 0 && it.label.isNotBlank() }.distinctBy { it.id } else emptyList()
-                qzhqProjectsError = qzhqProjects.isEmpty()
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                qzhqProjectsError = true
-            }
-        }
-    }
-
-    fun selectQzhqProject(projectId: String) {
-        if (!isQzhqLoggedIn || qzhqLoading || projectId == qzhqProjectId ||
-            qzhqProjects.none { it.id.toString() == projectId }) return
-        qzhqProjectId = projectId
-        qzhqUseCodeData = null
-        qzhqPrefix = ""
-        loadQzhqUseCode()
-    }
-
-    fun loadQzhqUseCode(): Job {
-        if (!isQzhqLoggedIn) return Job().apply { complete() }
-        return runBathCodeRequest { phone, loginCode, projectId ->
-            refreshBathCode(phone, loginCode, projectId)
-        }
-    }
-
-    fun toggleQzhqStatus(newStatus: Int) {
-        if (!isQzhqLoggedIn || qzhqLoading || qzhqUseCodeData?.isSet != true) return
-        runBathCodeRequest { phone, loginCode, projectId ->
-            val response = request { QzhqNetwork.updateUseCodeStatus(newStatus, phone, loginCode, projectId) }
-            if (response.isSuccess) {
-                qzhqUseCodeData = qzhqUseCodeData?.copy(useCodeStatus = newStatus)
-                toastMessage = if (newStatus == 1) "洗澡码已开启" else "洗澡码已关闭"
-            } else {
-                toastMessage = response.message.ifEmpty { "操作失败" }
-            }
-        }
-    }
-
-    fun setQzhqUseCode(newCode5: String, onComplete: (Boolean, String) -> Unit) {
-        if (!isQzhqLoggedIn || qzhqLoading || qzhqUseCodeData == null || qzhqCodeError != null) return
-        runBathCodeRequest { phone, loginCode, projectId ->
-            val response = try {
-                request { QzhqNetwork.setUseCode(newCode5, phone, loginCode, projectId) }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                PrefsHelper.forgetBathPrefix(projectId)
-                qzhqUseCodeData = null
-                qzhqPrefix = ""
-                refreshBathCode(phone, loginCode, projectId)
-                onComplete(false, "暂未确认提交结果，请核对该区使用码")
-                return@runBathCodeRequest
-            }
-            if (!response.isSuccess) {
-                onComplete(false, response.message.ifEmpty { "设置失败" })
-                return@runBathCodeRequest
-            }
-            PrefsHelper.saveBathPrefix(projectId, newCode5)
-            qzhqUseCodeData = null
-            qzhqPrefix = ""
-            val synced = refreshBathCode(phone, loginCode, projectId, newCode5)
-            val message = if (synced) "使用码已保存" else "提交成功，暂未确认使用码"
-            toastMessage = message
-            onComplete(true, message)
-        }
-    }
-
-    private fun runBathCodeRequest(
-        block: suspend AccountRequests.Request.(String, String, String) -> Unit
-    ): Job {
-        bathCodeJob?.takeIf { it.isActive }?.let { return it }
-        val phone = PrefsHelper.qzhqPhone.ifEmpty { PrefsHelper.telephone }
-        val loginCode = PrefsHelper.qzhqLoginCode
-        val projectId = qzhqProjectId
-        qzhqLoading = true
-        return bathRequests.launch {
-            try {
-                block(phone, loginCode, projectId)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                toastMessage = "网络请求失败，请重试"
-            } finally {
-                if (isCurrent) qzhqLoading = false
-            }
-        }.also { bathCodeJob = it }
-    }
-
-    private suspend fun AccountRequests.Request.refreshBathCode(
-        phone: String, loginCode: String, projectId: String, submittedPrefix: String? = null
-    ): Boolean {
-        qzhqCodeError = null
-        val response = try {
-            request { QzhqNetwork.getUseCode(phone, loginCode, projectId) }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            qzhqUseCodeData = null
-            qzhqCodeError = "使用码暂时无法加载"
-            return false
-        }
-        val data = response.data
-        if (!response.isSuccess || data == null) {
-            qzhqUseCodeData = null
-            qzhqCodeError = response.message.ifBlank { "使用码暂时无法加载" }
-            return false
-        }
-        if (submittedPrefix != null && BathCode.complete(data.randomCode, submittedPrefix)
-                ?.startsWith(submittedPrefix) != true) {
-            qzhqCodeError = "暂未确认新使用码"
-            return false
-        }
-        data.randomCode?.takeIf { it.matches(Regex("[0-9]{8}")) }
-            ?.let { PrefsHelper.saveBathPrefix(projectId, it.take(5)) }
-        qzhqPrefix = if (data.isSet) submittedPrefix ?: PrefsHelper.bathPrefix(projectId) else ""
-        qzhqUseCodeData = data
-        return true
-    }
-
-    fun loginQzhq(phone: String, passwordRaw: String, onComplete: (Boolean, String) -> Unit) {
-        bathLoginJob?.cancel()
-        bathLoginJob = viewModelScope.launch {
-            try {
-                val resp = cn.mudlife.app.api.QzhqNetwork.login(phone, passwordRaw)
-                if (resp.isSuccess && resp.data != null) {
-                    resetBathSelection()
-                    isQzhqLoggedIn = true
-                    qzhqSessionExpired = false
-                    loadQzhqUseCode()
-                    loadQzhqProjects()
-                    toastMessage = "趣智后勤热水已登录"
-                    onComplete(true, "登录成功")
-                } else {
-                    val msg = resp.message.ifEmpty { "登录失败，请核对手机号或密码" }
-                    toastMessage = msg
-                    onComplete(false, msg)
-                }
-            } catch (cancelled: CancellationException) { throw cancelled } catch (e: Exception) {
-                val msg = "网络异常：${e.message ?: "连接失败"}"
-                toastMessage = msg
-                onComplete(false, msg)
-            }
-        }
-    }
-
-    fun smsLoginQzhq(phone: String, smsCode: String, onComplete: (Boolean, String) -> Unit) {
-        bathLoginJob?.cancel()
-        bathLoginJob = viewModelScope.launch {
-            try {
-                val resp = cn.mudlife.app.api.QzhqNetwork.smsLogin(phone, smsCode)
-                if (resp.isSuccess && resp.data != null) {
-                    resetBathSelection()
-                    isQzhqLoggedIn = true
-                    qzhqSessionExpired = false
-                    loadQzhqUseCode()
-                    loadQzhqProjects()
-                    toastMessage = "趣智后勤热水已登录"
-                    onComplete(true, "登录成功")
-                } else {
-                    val msg = resp.message.ifEmpty { "登录失败，请核对手机号或验证码" }
-                    toastMessage = msg
-                    onComplete(false, msg)
-                }
-            } catch (cancelled: CancellationException) { throw cancelled } catch (e: Exception) {
-                val msg = "网络异常：${e.message ?: "连接失败"}"
-                toastMessage = msg
-                onComplete(false, msg)
-            }
-        }
-    }
-
-    fun sendQzhqSmsCode(phone: String, onComplete: (Boolean, String) -> Unit) {
-        viewModelScope.launch {
-            try {
-                val resp = cn.mudlife.app.api.QzhqNetwork.sendVerifyCode(phone)
-                if (resp.isSuccess) {
-                    toastMessage = "验证码已发送"
-                    onComplete(true, "验证码已发送")
-                } else {
-                    val msg = resp.message.ifEmpty { "发送失败，请稍后重试" }
-                    toastMessage = msg
-                    onComplete(false, msg)
-                }
-            } catch (e: Exception) {
-                val msg = "网络异常：${e.message ?: "连接失败"}"
-                toastMessage = msg
-                onComplete(false, msg)
-            }
-        }
-    }
-
     fun pullRefresh() {
         if (refreshJob?.isActive == true) return
         val generation = ++refreshGeneration
         isRefreshing = true
         refreshJob = viewModelScope.launch {
             try {
-                val work = mutableListOf(syncProjectAccounts(), refreshWallet(), loadUseCode(), loadQzhqUseCode())
+                val work = mutableListOf(syncProjectAccounts(), refreshWallet(), loadUseCode(), logistics.loadQzhqUseCode())
                 cleanInactiveOrders()
                 orderVerificationJob?.let(work::add)
                 work.joinAll()
@@ -1399,11 +997,11 @@ class MainViewModel(
 
     private fun syncProjectAccounts(): Job = lifeRequests.launch {
         try {
+            val owner = PrefsHelper.loginCode
             val response = request { NetworkModule.apiService.getUserProjectsSafe() }
             if (response.success && !response.data.isNullOrEmpty()) {
                 val accounts = response.data.associate { it.projectId.toString() to it.accountId.toString() }
-                NetworkModule.setProjectAccounts(accounts)
-                PrefsHelper.saveProjectAccounts(accounts)
+                NetworkModule.saveProjectAccounts(owner, accounts)
             }
         } catch (cancelled: CancellationException) { throw cancelled }
           catch (_: Exception) { /* Keep the existing account mapping on a transient error. */ }

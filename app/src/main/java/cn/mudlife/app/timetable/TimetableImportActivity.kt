@@ -56,6 +56,7 @@ class TimetableImportActivity : Activity() {
     private lateinit var pages: FrameLayout
     private lateinit var status: TextView
     private lateinit var progressRow: LinearLayout
+    private lateinit var progressLabel: TextView
     private lateinit var readButton: Button
     private lateinit var retryButton: Button
     private var generation = 0
@@ -65,8 +66,8 @@ class TimetableImportActivity : Activity() {
     private var triedGatewayHome = false
     private var continueToCourse = true
     private val teachingLanding = TeachingLanding()
+    private val entryAttempt = TeachingEntryAttempt()
     private var academicBase = TeachingRoutes.PROXIED
-    private var bookmarkBase: String? = null
     private var triedGatewayLogin = false
     private val entryPrefs by lazy { getSharedPreferences("timetable_navigation", MODE_PRIVATE) }
     private val schoolSession by lazy { SessionStore(this) }
@@ -94,6 +95,7 @@ class TimetableImportActivity : Activity() {
             finish()
             return
         }
+        if (!currentAccount()) return
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
         }
@@ -106,8 +108,13 @@ class TimetableImportActivity : Activity() {
         bar.addView(heading(if (readingExams) "导入考试信息" else "教务同步"), LinearLayout.LayoutParams(0, -2, 1f))
         bar.minimumHeight = dp(56)
         root.addView(bar, LinearLayout.LayoutParams(-1, -2))
+        progressLabel = label("", 13f, medium = true).apply {
+            setPadding(dp(16), dp(8), dp(16), dp(2))
+            setBackgroundColor(soft)
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        }
+        root.addView(progressLabel, LinearLayout.LayoutParams(-1, -2))
         progressRow = LinearLayout(this).apply {
-            if (readingExams) visibility = View.GONE
             setBackgroundColor(soft)
             setPadding(dp(16), dp(4), dp(16), dp(1))
         }
@@ -125,7 +132,7 @@ class TimetableImportActivity : Activity() {
             isEnabled = false
             visibility = View.GONE
         }
-        retryButton = button("重试") { startImport() }
+        retryButton = button("重试连接") { startImport() }
             .apply { visibility = View.GONE }
         step.addView(retryButton)
         step.addView(readButton)
@@ -143,7 +150,7 @@ class TimetableImportActivity : Activity() {
         if (!isFinishing) {
             inspection++
             preview?.dismiss()
-            Toast.makeText(this, "校园卡账号已变更，请重新打开课表。", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "第 1 步：请先登录学校账号并选择原校园卡，再返回教务同步。", Toast.LENGTH_LONG).show()
             finish()
         }
         return false
@@ -284,6 +291,8 @@ class TimetableImportActivity : Activity() {
     }
 
     private fun startImport() {
+        if (!currentAccount()) return
+        browser.stopLoading()
         val savedCourse = entryPrefs.getString(COURSE_BOOKMARK, null)
         val url = if (readingExams) {
             val base = TeachingRoutes.bookmark(savedCourse)?.let { TeachingRoutes.page(Uri.parse(it)) }?.base
@@ -296,19 +305,19 @@ class TimetableImportActivity : Activity() {
         triedGatewayHome = false
         triedGatewayLogin = false
         academicBase = TeachingRoutes.page(Uri.parse(url))?.base ?: TeachingRoutes.PROXIED
-        bookmarkBase = academicBase.takeIf { canonicalImportPage(url) != null }
+        entryAttempt.begin(url)
         continueToCourse = true
         teachingLanding.reset()
         teachingLanding.observe(Uri.parse(url))
         retryButton.visibility = View.GONE
         canRead(false)
-        showProgress(ImportProgress.CONNECTING)
+        showProgress(TimetableImportProgress.CONNECTING)
         browser.loadUrl(url)
     }
 
     private fun openSchoolGatewayLogin() {
         triedGatewayLogin = true
-        showProgress(ImportProgress.WEB_VPN)
+        showProgress(TimetableImportProgress.WEB_VPN)
         retryButton.visibility = View.GONE
         canRead(false)
         browser.loadUrl(TeachingRoutes.schoolGatewayLogin())
@@ -332,20 +341,17 @@ class TimetableImportActivity : Activity() {
         if (readingExams && courseReady) inspectPage()
     }
 
-    private enum class ImportProgress(val completed: Int, val current: Int?) {
-        CONNECTING(1, null), WEB_VPN(1, 2), TEACHING(2, 3), READY(3, null)
-    }
+    private var importProgress: TimetableImportProgress? = null
 
-    private var importProgress: ImportProgress? = null
-
-    private fun showProgress(progress: ImportProgress) {
-        if (readingExams || importProgress == progress) return
+    private fun showProgress(progress: TimetableImportProgress) {
+        if (importProgress == progress) return
         importProgress = progress
+        progressLabel.text = progress.label
         progressRow.removeAllViews()
-        listOf("校园卡", "WebVPN", "本科教务").forEachIndexed { index, name ->
+        listOf("绑定账号", "教务入口", "本科教务", "核对导入").forEachIndexed { index, name ->
             val step = index + 1
-            val completed = step <= progress.completed
-            val current = step == progress.current
+            val completed = step < progress.step
+            val current = step == progress.step
             val state = when {
                 completed -> "已完成"
                 current -> "进行中"
@@ -375,20 +381,12 @@ class TimetableImportActivity : Activity() {
     }
 
     private fun updateProgress(uri: Uri, courseReady: Boolean = false) {
-        when {
-            courseReady -> showProgress(ImportProgress.READY)
-            TeachingRoutes.authStep(uri) == TeachingRoutes.AuthStep.WEB_VPN ||
-                TeachingRoutes.isGatewayCallback(uri) -> showProgress(ImportProgress.WEB_VPN)
-            TeachingRoutes.authStep(uri) == TeachingRoutes.AuthStep.TEACHING ||
-                TeachingRoutes.isGatewayPortal(uri) ||
-                TeachingRoutes.courseFromHome(uri) != null -> showProgress(ImportProgress.TEACHING)
-        }
+        entryAttempt.progress(uri, courseReady)?.let(::showProgress)
     }
 
     private fun authHint(uri: Uri): String? = when (TeachingRoutes.authStep(uri)) {
-        TeachingRoutes.AuthStep.WEB_VPN -> if (readingExams) "请完成学校 WebVPN 验证。" else "验证后还需单独登录本科教务。"
-        TeachingRoutes.AuthStep.TEACHING -> if (readingExams) "请用学校账号验证，完成后会自动查询考试。"
-            else "请再次用学校账号登录，然后读取课表。"
+        TeachingRoutes.AuthStep.WEB_VPN -> "请完成学校 WebVPN 验证。有有效会话时，后续会自动继续。"
+        TeachingRoutes.AuthStep.TEACHING -> "本科教务有独立会话。学校要求时，请用与当前校园卡相同的账号完成验证。"
         null -> null
     }
 
@@ -476,6 +474,12 @@ class TimetableImportActivity : Activity() {
     }
 
     @SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
+    private fun resumeBookmarkedLogin(view: WebView, uri: Uri, httpStatus: Int = 0): Boolean {
+        val sso = entryAttempt.recoveryTarget(uri, httpStatus) ?: return false
+        view.loadUrl(sso)
+        return true
+    }
+
     private fun createBrowser() = WebView(this).apply {
         settings.apply {
             javaScriptEnabled = true
@@ -505,7 +509,7 @@ class TimetableImportActivity : Activity() {
                 val transport = resultMsg.obj as? WebView.WebViewTransport ?: return false
                 if (view !== browser || !isUserGesture || !allowed(origin)) return false
                 retryButton.visibility = View.GONE
-                bookmarkBase = null
+                entryAttempt.contentOpened()
                 generation++
                 preview?.dismiss()
                 view.visibility = View.GONE
@@ -527,24 +531,31 @@ class TimetableImportActivity : Activity() {
             private var finishedDocument: String? = null
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                 if (!request.isForMainFrame) return false
-                if (view === browser && !request.hasGesture() && request.isRedirect && request.method == "GET") {
+                if (!allowed(request.url)) {
+                    if (view === browser) {
+                        retryButton.visibility = View.VISIBLE
+                        status.text = "此页面无法打开。请返回，或重试连接校方教务入口。"
+                    }
+                    return true
+                }
+                if (view !== browser) return false
+                if (request.hasGesture()) entryAttempt.manualNavigation()
+                if (entryAttempt.paused) return true
+                if (!request.hasGesture() && request.isRedirect && request.method == "GET") {
+                    if (!entryAttempt.followAutomaticRedirect(request.url)) {
+                        generation++
+                        inspection++
+                        preview?.dismiss()
+                        canRead(false)
+                        retryButton.visibility = View.VISIBLE
+                        status.text = "学校认证反复跳转，已暂停。请返回核对学校账号，或重试连接。"
+                        return true
+                    }
                     if (continueToCourse && !triedGatewayLogin && TeachingRoutes.isGatewayLogin(request.url)) {
                         openSchoolGatewayLogin()
                         return true
                     }
-                    val sso = TeachingRoutes.expiredBookmarkLogin(request.url, bookmarkBase)
-                    if (sso != null) {
-                        bookmarkBase = null
-                        view.loadUrl(sso)
-                        return true
-                    }
-                }
-                if (!allowed(request.url)) {
-                    if (view === browser) {
-                        retryButton.visibility = View.VISIBLE
-                        status.text = "此页面无法打开，请重试。"
-                    }
-                    return true
+                    if (resumeBookmarkedLogin(view, request.url)) return true
                 }
                 return false
             }
@@ -568,9 +579,8 @@ class TimetableImportActivity : Activity() {
                     reportFailure(view)
                     return
                 }
-                if (view !== browser) return
+                if (view !== browser || entryAttempt.paused) return
                 retryButton.visibility = View.GONE
-                if (canonicalImportPage(url) == null) bookmarkBase = null
                 TeachingRoutes.page(uri)?.takeIf { it.isAcademic }?.let { academicBase = it.base }
                 teachingLanding.observe(uri)
                 generation++
@@ -586,21 +596,17 @@ class TimetableImportActivity : Activity() {
                 }
             }
 
-            override fun onPageCommitVisible(view: WebView, url: String) {
-                if (view !== browser || view.url != url) return
-                if (canonicalImportPage(url) != null) bookmarkBase = null
-            }
-
             override fun onPageFinished(view: WebView, url: String) {
                 WebResourceCache.trimIfOversized(view)
                 val uri = Uri.parse(url)
-                if (view !== browser || view.url != url || !allowed(uri) || failed) return
+                if (view !== browser || view.url != url || !allowed(uri) || failed || entryAttempt.paused || finishedDocument == url) return
                 finishedDocument = url
                 val missing = missingDocument
                 if (missing?.first == url) {
                     recoverMissingDocument(view, uri, missing.second)
                     return
                 }
+                if (resumeBookmarkedLogin(view, uri)) return
                 val gatewayLogin = TeachingRoutes.isGatewayLogin(uri)
                 if (gatewayLogin && continueToCourse && !triedGatewayLogin) {
                     openSchoolGatewayLogin()
@@ -608,6 +614,7 @@ class TimetableImportActivity : Activity() {
                 }
                 retryButton.visibility = if (gatewayLogin) View.VISIBLE else View.GONE
                 val courseReady = canonicalImportPage(url) != null
+                if (courseReady) entryAttempt.contentOpened()
                 canRead(courseReady)
                 updateProgress(uri, courseReady)
                 status.text = help(url)
@@ -633,10 +640,14 @@ class TimetableImportActivity : Activity() {
             }
 
             override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, response: WebResourceResponse) {
-                if (!request.isForMainFrame || view !== browser) return
+                if (!request.isForMainFrame || view !== browser || entryAttempt.paused) return
                 val url = request.url.toString()
                 if (url != mainDocument && url != view.url) return
                 val code = response.statusCode
+                if (resumeBookmarkedLogin(view, request.url, code)) {
+                    failed = true
+                    return
+                }
                 val canRecover = code == 404 || code == 500 && TeachingRoutes.isTeachingCallback(request.url)
                 if (canRecover && teachingLanding.missingPageTarget(request.url, academicBase) != null) {
                     missingDocument = url to code
@@ -711,6 +722,7 @@ class TimetableImportActivity : Activity() {
                                 fail("考试信息保存失败，请重试。")
                                 return@evaluateJavascript
                             }
+                            Toast.makeText(this, "已导入 ${rows.size} 场考试", Toast.LENGTH_SHORT).show()
                             setResult(RESULT_OK, Intent().putExtra(EXTRA_EXAM_TERM, term.label))
                             finish()
                         }

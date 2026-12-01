@@ -1,7 +1,5 @@
 package cn.mudlife.app.ui
 
-import androidx.compose.ui.res.stringResource
-import cn.mudlife.app.R
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -12,11 +10,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.DarkMode
-import androidx.compose.material.icons.outlined.LightMode
-import androidx.compose.material.icons.outlined.ReceiptLong
 import androidx.compose.material.icons.outlined.SystemUpdate
-import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Air
 import androidx.compose.material.icons.outlined.Shower
 import androidx.compose.material3.*
@@ -24,14 +18,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.boundsInWindow
-import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
@@ -44,41 +33,30 @@ import cn.mudlife.app.BuildConfig
 import cn.mudlife.app.ui.theme.*
 import cn.mudlife.app.utils.HapticHelper
 import cn.mudlife.app.utils.PrefsHelper
-import cn.mudlife.app.utils.UpdateManager
 
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-fun UserScreen(
-    phone: String,
-    onLogout: () -> Unit,
-    viewModel: MainViewModel? = null,
-    codesOnly: Boolean = false,
+internal fun UseCodesPage(
+    viewModel: MainViewModel,
     codeKind: String = "all",
     onLifeLogin: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val clipboardManager = LocalClipboardManager.current
-    val themeReveal = LocalThemeReveal.current
-    val view = LocalView.current
-    val isDark = AppColors.isDark
-
-    var buttonCenter by remember { mutableStateOf(Offset.Zero) }
-
     LaunchedEffect(codeKind) {
         if (codeKind != "dryer") {
-            viewModel?.loadQzhqUseCode()
-            viewModel?.loadQzhqProjects()
+            viewModel.logistics.loadQzhqUseCode()
+            viewModel.logistics.loadQzhqProjects()
         }
-        if (codeKind != "bath" && PrefsHelper.isLoggedIn) viewModel?.loadUseCode()
+        if (codeKind != "bath" && PrefsHelper.isLoggedIn) viewModel.loadUseCode()
     }
 
-    val qzhqUseCode = viewModel?.qzhqUseCodeData
+    val qzhqUseCode = viewModel.logistics.qzhqUseCodeData
 
     var showChangeCodeDialog by remember { mutableStateOf(false) }
     var showRememberPrefixDialog by remember { mutableStateOf(false) }
     var showQzhqLoginDialog by remember { mutableStateOf(false) }
-    var showLogViewerDialog by remember { mutableStateOf(false) }
-    LaunchedEffect(viewModel?.isQzhqLoggedIn, viewModel?.qzhqProjectId) {
+    LaunchedEffect(viewModel.logistics.isQzhqLoggedIn, viewModel.logistics.qzhqProjectId) {
         showChangeCodeDialog = false
         showRememberPrefixDialog = false
     }
@@ -91,81 +69,15 @@ fun UserScreen(
             .padding(horizontal = 22.dp, vertical = 20.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        if (!codesOnly) {
-        // 1. 顶部标题栏 + 矢量细线双向光影切换按钮
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 4.dp, bottom = 2.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                "我的账号",
-                fontFamily = FontFamily.Serif,
-                fontSize = 30.sp,
-                fontWeight = FontWeight.Bold,
-                color = AppColors.TextPrimary
-            )
-
-            // 精致矢量圆环月亮/太阳切换按钮（动态捕获圆心坐标，驱动双向光影）
-            Surface(
-                onClick = {
-                    HapticHelper.click(context)
-                    themeReveal.toggle(buttonCenter)
-                },
-                shape = CircleShape,
-                color = AppColors.Background,
-                border = BorderStroke(1.dp, AppColors.Border.copy(alpha = 0.65f)),
-                modifier = Modifier
-                    .size(44.dp)
-                    .onGloballyPositioned { coords ->
-                        val screen = IntArray(2).also(view::getLocationOnScreen)
-                        val window = IntArray(2).also(view::getLocationInWindow)
-                        buttonCenter = coords.boundsInWindow().center + Offset((screen[0] - window[0]).toFloat(), (screen[1] - window[1]).toFloat())
-                    }
-            ) {
-                Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
-                    Icon(
-                        imageVector = if (isDark) Icons.Outlined.DarkMode else Icons.Outlined.LightMode,
-                        contentDescription = "切换主题",
-                        tint = AppColors.TextPrimary,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-            }
-        }
-
-        // 2. 账号基础信息卡片 (紧凑收敛 18dp 圆角)
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(18.dp),
-            colors = CardDefaults.cardColors(containerColor = AppColors.Card),
-            border = BorderStroke(1.dp, AppColors.Border.copy(alpha = 0.65f)),
-            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
-        ) {
-            Column(modifier = Modifier.padding(horizontal = 18.dp, vertical = 16.dp)) {
-                InfoRow("姓名", PrefsHelper.userName.ifEmpty { "江大学子" })
-                Spacer(Modifier.height(8.dp))
-                val maskedPhone = if (phone.length == 11) "${phone.take(3)}****${phone.takeLast(4)}" else phone
-                InfoRow("手机号", maskedPhone, isMono = true)
-                if (PrefsHelper.studentNo.isNotEmpty()) {
-                    Spacer(Modifier.height(8.dp))
-                    InfoRow("学号", PrefsHelper.studentNo, isMono = true)
-                }
-            }
-        }
-
-        }
-        if (codeKind != "dryer" && viewModel != null) {
+        if (codeKind != "dryer") {
             val hasCode = qzhqUseCode?.isSet == true
-            val loading = viewModel.qzhqLoading
-            val error = viewModel.qzhqCodeError
-            val loggedIn = viewModel.isQzhqLoggedIn
+            val loading = viewModel.logistics.qzhqLoading
+            val error = viewModel.logistics.qzhqCodeError
+            val loggedIn = viewModel.logistics.isQzhqLoggedIn
             val fullCode = if (loggedIn && !loading && qzhqUseCode?.useCodeStatus == 1) {
-                cn.mudlife.app.model.BathCode.complete(qzhqUseCode.randomCode, viewModel.qzhqPrefix)
+                cn.mudlife.app.model.BathCode.complete(qzhqUseCode.randomCode, viewModel.logistics.qzhqPrefix)
             } else null
-            val needsPrefix = hasCode && viewModel.qzhqPrefix.isBlank() &&
+            val needsPrefix = hasCode && viewModel.logistics.qzhqPrefix.isBlank() &&
                 qzhqUseCode?.randomCode?.matches(Regex("[0-9]{3}")) == true
 
             Surface(color = AppColors.Card, shape = RoundedCornerShape(18.dp),
@@ -177,8 +89,8 @@ fun UserScreen(
                         Text("洗浴使用码", Modifier.weight(1f), fontSize = 14.sp,
                             fontWeight = FontWeight.SemiBold, color = AppColors.TextPrimary)
                         if (loggedIn) {
-                            BathProjectPicker(viewModel, viewModel.qzhqProjectId, enabled = !loading,
-                                onSelect = viewModel::selectQzhqProject)
+                            BathProjectPicker(viewModel, viewModel.logistics.qzhqProjectId, enabled = !loading,
+                                onSelect = viewModel.logistics::selectQzhqProject)
                         }
                     }
 
@@ -195,7 +107,7 @@ fun UserScreen(
                     } else {
                         Text(
                             when {
-                                !loggedIn -> if (viewModel.qzhqSessionExpired) "后勤登录已失效" else "请先登录趣智后勤热水"
+                                !loggedIn -> if (viewModel.logistics.qzhqSessionExpired) "后勤登录已失效" else "请先登录趣智后勤热水"
                                 loading -> "正在同步使用码…"
                                 error != null -> error
                                 qzhqUseCode == null -> "等待同步使用码"
@@ -211,10 +123,10 @@ fun UserScreen(
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             when {
                                 !loggedIn -> TextButton(onClick = { showQzhqLoginDialog = true }) {
-                                    Text(if (viewModel.qzhqSessionExpired) "重新登录" else "登录后勤")
+                                    Text(if (viewModel.logistics.qzhqSessionExpired) "重新登录" else "登录后勤")
                                 }
                                 error != null || qzhqUseCode == null ->
-                                    TextButton(enabled = !loading, onClick = { viewModel.loadQzhqUseCode() }) { Text("重试") }
+                                    TextButton(enabled = !loading, onClick = { viewModel.logistics.loadQzhqUseCode() }) { Text("重试") }
                                 !hasCode -> TextButton(onClick = { showChangeCodeDialog = true }) { Text("设置使用码") }
                                 else -> {
                                     TextButton(enabled = !loading, onClick = { showChangeCodeDialog = true }) { Text("修改") }
@@ -225,7 +137,7 @@ fun UserScreen(
                                     Switch(
                                         checked = qzhqUseCode?.useCodeStatus == 1,
                                         enabled = !loading,
-                                        onCheckedChange = { viewModel.toggleQzhqStatus(if (it) 1 else 0) },
+                                        onCheckedChange = { viewModel.logistics.toggleQzhqStatus(if (it) 1 else 0) },
                                         modifier = Modifier.semantics { contentDescription = "启用洗浴使用码" },
                                         colors = SwitchDefaults.colors(checkedTrackColor = AppColors.Accent)
                                     )
@@ -262,7 +174,7 @@ fun UserScreen(
                     TextButton(
                         onClick = {
                             HapticHelper.click(context)
-                            if (PrefsHelper.isLoggedIn) viewModel?.openDryerCodeModal() else onLifeLogin()
+                            if (PrefsHelper.isLoggedIn) viewModel.openDryerCodeModal() else onLifeLogin()
                         },
                         contentPadding = PaddingValues(horizontal = 6.dp)
                     ) {
@@ -272,7 +184,7 @@ fun UserScreen(
 
                 Spacer(Modifier.height(4.dp))
 
-                val dryerCode = if (PrefsHelper.isLoggedIn) viewModel?.useCodeData?.useCode?.ifEmpty { null }
+                val dryerCode = if (PrefsHelper.isLoggedIn) viewModel.useCodeData?.useCode?.ifEmpty { null }
                     ?: PrefsHelper.useCode.ifEmpty { null } else null
 
                 // 8 位大字使用码（整行可点击复制 + 磁吸双击微震）
@@ -284,7 +196,7 @@ fun UserScreen(
                             if (!dryerCode.isNullOrEmpty()) {
                                 HapticHelper.doubleClick(context)
                                 clipboardManager.setText(AnnotatedString(dryerCode))
-                                viewModel?.toastMessage = "已复制吹风机使用码"
+                                viewModel.toastMessage = "已复制吹风机使用码"
                             }
                         }
                         .padding(vertical = 4.dp)
@@ -313,7 +225,7 @@ fun UserScreen(
                 Spacer(Modifier.height(8.dp))
 
                 // 极简单行：左侧提示 + 右侧 M3 Switch 开关
-                val isDryerCodeOn = (viewModel?.useCodeData?.useCodeStatus ?: if (PrefsHelper.useCodeStatus) 1 else 0) == 1
+                val isDryerCodeOn = (viewModel.useCodeData?.useCodeStatus ?: if (PrefsHelper.useCodeStatus) 1 else 0) == 1
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -330,7 +242,7 @@ fun UserScreen(
                         enabled = PrefsHelper.isLoggedIn,
                         onCheckedChange = { checked ->
                             HapticHelper.click(context)
-                            viewModel?.toggleUseCodeStatus(checked)
+                            viewModel.toggleUseCodeStatus(checked)
                         },
                         colors = SwitchDefaults.colors(
                             checkedThumbColor = AppColors.OnAccent,
@@ -344,183 +256,10 @@ fun UserScreen(
         }
 
         }
-        if (!codesOnly) {
-        // 6. 运行与诊断日志入口卡片 (极简素雅线框)
-        Card(
-            onClick = {
-                HapticHelper.tick(context)
-                showLogViewerDialog = true
-            },
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(18.dp),
-            colors = CardDefaults.cardColors(containerColor = AppColors.Card),
-            border = BorderStroke(1.dp, AppColors.Border.copy(alpha = 0.65f)),
-            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 18.dp, vertical = 16.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.ReceiptLong,
-                        contentDescription = "运行与诊断日志",
-                        tint = AppColors.TextSecondary,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Spacer(Modifier.width(12.dp))
-                    Text(
-                        "运行与诊断日志",
-                        color = AppColors.TextPrimary,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    LogErrorBadge()
-                }
-                Icon(Icons.Outlined.ChevronRight, null, tint = AppColors.TextSecondary, modifier = Modifier.size(20.dp))
-            }
-        }
-
-        // 7. 检查更新卡片 (极简素雅线框)
-        Card(
-            onClick = {
-                HapticHelper.tick(context)
-                viewModel?.checkUpdate(isManual = true)
-            },
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(18.dp),
-            colors = CardDefaults.cardColors(containerColor = AppColors.Card),
-            border = BorderStroke(1.dp, AppColors.Border.copy(alpha = 0.65f)),
-            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 18.dp, vertical = 16.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.SystemUpdate,
-                        contentDescription = "检查更新",
-                        tint = AppColors.TextSecondary,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Spacer(Modifier.width(12.dp))
-                    Text(
-                        "检查更新",
-                        color = AppColors.TextPrimary,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Surface(
-                        color = AppColors.Background,
-                        shape = RoundedCornerShape(6.dp)
-                    ) {
-                        Text(
-                            "v${cn.mudlife.app.BuildConfig.VERSION_NAME}",
-                            color = AppColors.TextSecondary,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                        )
-                    }
-                    Spacer(Modifier.width(6.dp))
-                    Icon(Icons.Outlined.ChevronRight, null, tint = AppColors.TextSecondary, modifier = Modifier.size(20.dp))
-                }
-            }
-        }
-
-        // 8. 查看源代码卡片 (低调纯粹)
-        Card(
-            onClick = {
-                HapticHelper.tick(context)
-                UpdateManager.openBrowser(context, UpdateManager.GITHUB_REPO_URL)
-            },
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(18.dp),
-            colors = CardDefaults.cardColors(containerColor = AppColors.Card),
-            border = BorderStroke(1.dp, AppColors.Border.copy(alpha = 0.65f)),
-            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 18.dp, vertical = 16.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(
-                        painter = painterResource(cn.mudlife.app.R.drawable.ic_github),
-                        contentDescription = "GitHub",
-                        tint = AppColors.TextSecondary,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Spacer(Modifier.width(12.dp))
-                    Column {
-                        Text(
-                            "查看源代码",
-                            color = AppColors.TextPrimary,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            "在Github上查看源代码",
-                            color = AppColors.TextSecondary,
-                            fontSize = 12.sp
-                        )
-                    }
-                }
-                Icon(Icons.Outlined.ChevronRight, null, tint = AppColors.TextSecondary, modifier = Modifier.size(20.dp))
-            }
-        }
-
-        Spacer(Modifier.height(4.dp))
-
-        // 7. 退出登录按钮
-        OutlinedButton(
-            onClick = {
-                HapticHelper.heavyClick(context)
-                onLogout()
-            },
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(14.dp),
-            border = BorderStroke(1.dp, AppColors.Danger.copy(alpha = 0.35f)),
-            colors = ButtonDefaults.outlinedButtonColors(contentColor = AppColors.Danger)
-        ) {
-            Text("退出登录", fontSize = 15.sp, fontWeight = FontWeight.Medium)
-        }
-
-        Spacer(Modifier.height(2.dp))
-        Text(
-            stringResource(R.string.app_version_footer, stringResource(R.string.app_name), cn.mudlife.app.BuildConfig.VERSION_NAME),
-            color = AppColors.TextSecondary.copy(alpha = 0.6f),
-            fontSize = 12.sp,
-            modifier = Modifier.align(Alignment.CenterHorizontally)
-        )
-        }
-        Spacer(Modifier.height(if (codesOnly) 16.dp else 100.dp))
+        Spacer(Modifier.height(16.dp))
     }
 
-    if (viewModel?.showDryerCodeModal == true) {
+    if (viewModel.showDryerCodeModal) {
         val candidateCode = viewModel.candidateUseCode.ifEmpty {
             viewModel.useCodeData?.useCode?.ifEmpty { null } ?: PrefsHelper.useCode
         }
@@ -641,12 +380,8 @@ fun UserScreen(
         )
     }
 
-    if (showLogViewerDialog) {
-        LogViewerDialog(onDismiss = { showLogViewerDialog = false })
-    }
-
-    if (showRememberPrefixDialog && viewModel?.isQzhqLoggedIn == true) {
-        var prefix by remember { mutableStateOf(viewModel?.qzhqPrefix.orEmpty()) }
+    if (showRememberPrefixDialog && viewModel.logistics.isQzhqLoggedIn) {
+        var prefix by remember { mutableStateOf(viewModel.logistics.qzhqPrefix.orEmpty()) }
         AlertDialog(
             onDismissRequest = { showRememberPrefixDialog = false },
             title = { Text("记住已有前五位") },
@@ -664,49 +399,49 @@ fun UserScreen(
             },
             confirmButton = {
                 TextButton(enabled = cn.mudlife.app.model.BathCode.isPrefix(prefix), onClick = {
-                    viewModel?.rememberQzhqPrefix(prefix)
+                    viewModel.logistics.rememberQzhqPrefix(prefix)
                     showRememberPrefixDialog = false
                 }) { Text("保存到本机") }
             },
             dismissButton = { TextButton(onClick = { showRememberPrefixDialog = false }) { Text("取消") } }
         )
     }
-    if (showChangeCodeDialog && viewModel != null && viewModel.isQzhqLoggedIn) {
-        val project = viewModel.qzhqProjects.firstOrNull { it.id.toString() == viewModel.qzhqProjectId }
+    if (showChangeCodeDialog && viewModel.logistics.isQzhqLoggedIn) {
+        val project = viewModel.logistics.qzhqProjects.firstOrNull { it.id.toString() == viewModel.logistics.qzhqProjectId }
         ChangeUseCodeDialog(
             firstSetup = qzhqUseCode?.isSet == false,
             projectLabel = project?.label.orEmpty(),
-            busy = viewModel.qzhqLoading,
+            busy = viewModel.logistics.qzhqLoading,
             onDismiss = { showChangeCodeDialog = false },
-            onSubmit = viewModel::setQzhqUseCode
+            onSubmit = viewModel.logistics::setQzhqUseCode
         )
     }
 
-    if (showQzhqLoginDialog && viewModel != null) {
+    if (showQzhqLoginDialog) {
         ServiceLoginDialog(
             accountName = "趣智后勤热水",
             initialPhone = PrefsHelper.qzhqPhone.ifEmpty { PrefsHelper.telephone },
             onDismiss = { showQzhqLoginDialog = false },
-            onPasswordSubmit = viewModel::loginQzhq,
-            onSmsSubmit = viewModel::smsLoginQzhq,
-            onSendSms = viewModel::sendQzhqSmsCode
+            onPasswordSubmit = viewModel.logistics::loginQzhq,
+            onSmsSubmit = viewModel.logistics::smsLoginQzhq,
+            onSendSms = viewModel.logistics::sendQzhqSmsCode
         )
     }
 
 }
 
 @Composable
-internal fun AppUpdateDialog(viewModel: MainViewModel) {
-    if (!viewModel.showUpdateDialog) return
-    val info = viewModel.updateInfo ?: return
+internal fun AppUpdateDialog(updates: AppUpdateState) {
+    if (!updates.showUpdateDialog) return
+    val info = updates.updateInfo ?: return
     val context = LocalContext.current
-    val downloading = viewModel.isDownloadingUpdate
-    val download = viewModel.updateDownload
+    val downloading = updates.isDownloadingUpdate
+    val download = updates.updateDownload
     val progress = download.fraction?.takeIf { download.phase == cn.mudlife.app.utils.UpdateDownloadPhase.DOWNLOADING }
-    val error = viewModel.updateError
+    val error = updates.updateError
     val notes = remember(info.changelog) { info.changelog.lines().map(String::trim).filter(String::isNotBlank) }
 
-    Dialog(onDismissRequest = viewModel::closeUpdateDialog) {
+    Dialog(onDismissRequest = updates::closeUpdateDialog) {
         Surface(
             modifier = Modifier.widthIn(max = 370.dp).fillMaxWidth(),
             shape = RoundedCornerShape(24.dp),
@@ -752,13 +487,13 @@ internal fun AppUpdateDialog(viewModel: MainViewModel) {
                     else LinearProgressIndicator(modifier = track, color = AppColors.Accent, trackColor = AppColors.Border)
                 } else {
                     Row(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TextButton(onClick = viewModel::closeUpdateDialog, modifier = Modifier.weight(1f)) {
+                        TextButton(onClick = updates::closeUpdateDialog, modifier = Modifier.weight(1f)) {
                             Text(if (BuildConfig.DEBUG) "关闭" else "稍后", color = AppColors.TextSecondary)
                         }
                         if (!BuildConfig.DEBUG) Button(
                             onClick = {
                                 HapticHelper.click(context)
-                                viewModel.startDownloadUpdate(context)
+                                updates.startDownloadUpdate(context)
                             },
                             modifier = Modifier.weight(1.5f),
                             shape = RoundedCornerShape(12.dp),
@@ -767,32 +502,6 @@ internal fun AppUpdateDialog(viewModel: MainViewModel) {
                     }
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun InfoRow(label: String, value: String, isMono: Boolean = false) {
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-        Text(label, color = AppColors.TextSecondary, fontSize = 15.sp)
-        Text(
-            value,
-            fontWeight = FontWeight.Medium,
-            color = AppColors.TextPrimary,
-            fontSize = 15.sp,
-            fontFamily = if (isMono) FontFamily.Monospace else FontFamily.Default
-        )
-    }
-}
-
-
-@Composable
-private fun LogErrorBadge() {
-    val count = cn.mudlife.app.utils.AppLogger.errorCountState
-    if (count > 0) {
-        Surface(color = AppColors.Danger.copy(alpha = 0.10f), shape = RoundedCornerShape(8.dp)) {
-            Text("${count}条异常", color = AppColors.Danger, fontSize = 12.sp,
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
         }
     }
 }

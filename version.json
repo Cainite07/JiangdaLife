@@ -1,11 +1,11 @@
 {
-  "versionCode": 48,
-  "versionName": "1.5.7",
-  "releaseDate": "2026-11-29",
-  "title": "江大生活 · Jiangda Life v1.5.7",
-  "changelog": "· 修复宿舍电费充值核对超时。进入电费页后优先查询常用宿舍，选房列表按需加载。\n· 电费充值使用独立确认页，清楚展示金额、宿舍和电量。学校确认付款后，使用跟随主题的提示卡。\n· 账单优先展示缓存，后台按月更新并补齐历史。返回账单时保留浏览位置，手动下拉仍可刷新。",
-  "downloadUrl": "https://github.com/Cainite07/JiangdaLife/releases/download/v1.5.7/JiangdaLife-1.5.7.apk",
+  "versionCode": 49,
+  "versionName": "1.5.8",
+  "releaseDate": "2026-12-01",
+  "title": "江大生活 · Jiangda Life v1.5.8",
+  "changelog": "· 课表和考试导入显示四步进度，优先复用学校会话；重复认证跳转时可返回或重试连接。\n· 账号管理显示验证中、暂无法验证或已过期，支持手动重试。临时断网保留登录记录。\n· 校园卡历史账单迁移到加密的按月归档。刷新单月时保留其他月份，待核实明细会说明为何暂不计入支出。\n· 改进趣智校园和后勤的会话失效处理，避免旧请求影响新账号；移除旧版运行诊断日志。",
+  "downloadUrl": "https://github.com/Cainite07/JiangdaLife/releases/download/v1.5.8/JiangdaLife-1.5.8.apk",
   "mirrors": [
-    "https://gitee.com/cainite/JiangdaLife/releases/download/v1.5.7/JiangdaLife-1.5.7.apk"
+    "https://gitee.com/cainite/JiangdaLife/releases/download/v1.5.8/JiangdaLife-1.5.8.apk"
   ]
 }

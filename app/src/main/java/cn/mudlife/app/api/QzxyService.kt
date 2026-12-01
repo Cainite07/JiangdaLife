@@ -8,6 +8,7 @@ import retrofit2.http.FormUrlEncoded
 import retrofit2.http.GET
 import retrofit2.http.POST
 import retrofit2.http.Query
+import retrofit2.http.QueryMap
 
 interface QzxyService {
 
@@ -22,11 +23,12 @@ interface QzxyService {
     ): Call<ResponseBody>
 
     @GET("/account/wallet")
-    fun getWallet(): Call<ResponseBody>
+    fun getWallet(@QueryMap auth: Map<String, String> = NetworkModule.queryAuth()): Call<ResponseBody>
 
     @GET("/device/info/mac")
     fun getDeviceInfo(
-        @Query("macAddress") mac: String
+        @Query("macAddress") mac: String,
+        @QueryMap auth: Map<String, String> = NetworkModule.queryAuth()
     ): Call<ResponseBody>
 
     @FormUrlEncoded
@@ -77,20 +79,22 @@ interface QzxyService {
     ): Call<ResponseBody>
 
     @GET("/user/project/list")
-    fun getUserProjects(): Call<ResponseBody>
+    fun getUserProjects(@QueryMap auth: Map<String, String> = NetworkModule.queryAuth()): Call<ResponseBody>
 
     @GET("/order/query/account/bill/list")
     fun getBillList(
         @Query("month") month: String,
         @Query("billRequestType") billRequestType: Int = 0,
         @Query("projectId") projectId: String? = null,
-        @Query("accountId") accountId: String? = null
+        @Query("accountId") accountId: String? = null,
+        @QueryMap auth: Map<String, String> = NetworkModule.queryAuth(projectId, accountId)
     ): Call<ResponseBody>
 
     @GET("/order/query/account/bill/detail")
     fun getBillDetail(
         @Query("orderId") orderId: String,
-        @Query("consumeDate") consumeDate: String
+        @Query("consumeDate") consumeDate: String,
+        @QueryMap auth: Map<String, String> = NetworkModule.queryAuth()
     ): Call<ResponseBody>
 
     @FormUrlEncoded
@@ -101,7 +105,7 @@ interface QzxyService {
     ): Call<ResponseBody>
 
     @GET("/account/useCode/new")
-    fun getUseCode(): Call<ResponseBody>
+    fun getUseCode(@QueryMap auth: Map<String, String> = NetworkModule.queryAuth()): Call<ResponseBody>
 
     @FormUrlEncoded
     @POST("/account/useCode/new/set")

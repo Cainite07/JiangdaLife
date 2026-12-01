@@ -188,6 +188,7 @@ import java.time.YearMonth
                         Text(allExpense?.let { "¥ ${Money.yuan(it)}" } ?: "— —", color = AppColors.TextPrimary,
                             fontSize = 28.sp, modifier = Modifier.padding(bottom = 8.dp))
                     }
+                    campus.billArchiveWarning?.let { Text(it, fontSize = 12.sp, color = AppColors.TextSecondary) }
                     if (campus.billError != null) TextButton(onClick = { tap(); if (campus.needsLogin) schoolLogin() else refresh() }) {
                         Text(if (campus.needsLogin) "学校登录已过期，重新登录" else "同步失败，点击重试", fontSize = 12.sp)
                     }
@@ -279,7 +280,12 @@ import java.time.YearMonth
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(bill.fen?.takeUnless { it == Long.MIN_VALUE }?.let { "¥ ${Money.yuan(kotlin.math.abs(it))}" } ?: "金额未知", fontSize = 26.sp)
             Text(bill.time); Text(CampusBillLedger.category(bill).label)
-            if (bill.description.isNotBlank()) Text(bill.description)
+            val pending = DeviceExpenses.pending(bill)
+            if (pending) Text("这笔洗浴记录尚无法确认由校园卡还是其他渠道扣款。保留明细供核对，暂不计入支出合计或月报。", color = AppColors.TextSecondary)
+            val description = if (pending) bill.description
+                .removeSuffix(" · 扣款来源待核实，暂不计入支出")
+                .takeUnless { it == "扣款来源待核实，暂不计入支出" }.orEmpty() else bill.description
+            if (description.isNotBlank()) Text(description)
             if (bill.id.isNotBlank()) Text("订单 ${bill.id}", fontSize = 12.sp)
         }
     }, confirmButton = { TextButton(onClick = { tap(); detail = null }) { Text("关闭") } }) }

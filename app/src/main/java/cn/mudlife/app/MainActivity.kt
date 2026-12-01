@@ -1,6 +1,7 @@
 package cn.mudlife.app
 
 import android.os.Bundle
+import android.util.AtomicFile
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import android.graphics.drawable.ColorDrawable
@@ -14,7 +15,6 @@ import cn.mudlife.app.timetable.TodayTimetableWidget
 import cn.mudlife.app.ui.MainViewModel
 import cn.mudlife.app.ui.UnifiedApp
 import cn.mudlife.app.ui.theme.*
-import cn.mudlife.app.utils.AppLogger
 import cn.mudlife.app.utils.PrefsHelper
 import cn.mudlife.app.utils.UpdateManager
 import cn.mudlife.app.widget.DrinkingWaterWidget
@@ -22,6 +22,7 @@ import cn.mudlife.campuscard.CampusViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -36,8 +37,8 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch(Dispatchers.IO) { UpdateManager.prepareUpdateCache(this@MainActivity) }
         lifecycleScope.launch {
             withContext(Dispatchers.IO) {
-                AppLogger.init(this@MainActivity)
-                PrefsHelper.init(this@MainActivity)
+                removeLegacyDiagnosticFiles()
+                PrefsHelper.ensureInitialized(this@MainActivity, retryStorage = true)
                 NetworkModule.restoreFromPrefs()
             }
             setContent {
@@ -62,5 +63,13 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    private fun removeLegacyDiagnosticFiles() {
+        File(filesDir, "mudlife_debug.log").delete()
+        val directory = File(filesDir, "diagnostics")
+        File(directory, "journal.log").delete()
+        AtomicFile(File(directory, "pending-crash.log")).delete()
+        directory.delete()
     }
 }

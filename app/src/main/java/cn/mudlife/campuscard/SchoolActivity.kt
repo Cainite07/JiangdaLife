@@ -42,6 +42,7 @@ import kotlinx.coroutines.launch
  * Official payment scripts remain the transaction transport; their keys are not copied. */
 class SchoolActivity : ComponentActivity() {
     private lateinit var session: SessionStore
+    private val api by lazy { SchoolApi(session) }
     private lateinit var browser: WebView
     private val handler = Handler(Looper.getMainLooper())
     private var stage by mutableStateOf("正在连接学校认证…")
@@ -456,7 +457,7 @@ class SchoolActivity : ComponentActivity() {
             val dorm = requireNotNull(electricDorm)
             lifecycleScope.launch {
                 try {
-                    val data = SchoolApi(session).electricData(ElectricPolicy.keys.size, dorm.fields())
+                    val data = api.electricData(ElectricPolicy.keys.size, dorm.fields())
                     val message = data.clean("tipinfo")
                     when {
                         message.isNotBlank() -> fail("${SchoolApi.safeMessage(message)}。尚未创建订单。")
@@ -626,7 +627,7 @@ class SchoolActivity : ComponentActivity() {
                 for (wait in listOf(0L, 1500L, 3000L, 5000L)) {
                     delay(wait)
                     if (!active || !record.matches(session)) return@launch
-                    result = SchoolApi(session).pendingPaymentStatus(record)
+                    result = api.pendingPaymentStatus(record)
                     if (result != PaymentState.AWAITING) break
                 }
                 if (!active || !record.matches(session)) return@launch

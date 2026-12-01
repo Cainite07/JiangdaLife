@@ -1,10 +1,9 @@
 package cn.mudlife.campuscard
 
-import android.graphics.Bitmap
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.ExperimentalMaterialApi
@@ -16,19 +15,10 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.google.zxing.BarcodeFormat
-import com.google.zxing.EncodeHintType
-import com.google.zxing.qrcode.QRCodeWriter
-import java.time.YearMonth
 
 @OptIn(ExperimentalMaterialApi::class)
 @Composable private fun Refreshable(refreshing: Boolean, refresh: () -> Unit, content: @Composable () -> Unit) {
@@ -39,154 +29,6 @@ import java.time.YearMonth
     }
 }
 
-@Composable internal fun WalletPage(vm: CampusViewModel, recharge: () -> Unit) {
-    Refreshable(vm.busy, vm::refresh) {
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(18.dp)) {
-            if (vm.cards.size > 1) Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                vm.cards.forEach { c -> FilterChip(selected = vm.currentCard?.account == c.account, onClick = { vm.selectCard(c.account) }, label = { Text(c.name) }) }
-            }
-            val card = vm.currentCard
-            val colors = MaterialTheme.colorScheme
-            Surface(Modifier.fillMaxWidth(), color = colors.surface, shape = RoundedCornerShape(18.dp), border = BorderStroke(.7.dp, colors.outlineVariant)) {
-                Column(Modifier.padding(20.dp)) {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text(card?.name ?: "校园卡", fontSize = 14.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
-                        Text(if (card?.blocked == true) "卡片受限" else "江苏大学", fontSize = 11.sp, color = colors.onSurfaceVariant)
-                    }
-                    Row(Modifier.fillMaxWidth().padding(top = 23.dp, bottom = 20.dp), verticalAlignment = Alignment.Bottom) {
-                        Column(Modifier.weight(1f)) {
-                            Text("账户余额", fontSize = 11.sp, color = colors.onSurfaceVariant)
-                            Row(verticalAlignment = Alignment.Bottom, modifier = Modifier.padding(top = 6.dp)) {
-                                Text("¥", fontSize = 16.sp, modifier = Modifier.padding(end = 5.dp, bottom = 5.dp), color = colors.onSurfaceVariant)
-                                Text(card?.balance(vm.config?.accountType.orEmpty())?.let(Money::yuan) ?: "— —", fontSize = 35.sp, fontWeight = FontWeight.Normal, letterSpacing = (-.8).sp)
-                            }
-                        }
-                        Button(onClick = recharge, enabled = card != null && !vm.needsLogin && !card.blocked,
-                            shape = RoundedCornerShape(12.dp), contentPadding = PaddingValues(horizontal = 18.dp), modifier = Modifier.height(40.dp).padding(bottom = 2.dp)) {
-                            Text("充值", fontSize = 14.sp)
-                        }
-                    }
-                    HorizontalDivider(color = colors.outlineVariant.copy(alpha = .65f))
-                    Row(Modifier.fillMaxWidth().padding(top = 13.dp)) {
-                        Text(card?.owner.orEmpty(), fontSize = 12.sp, modifier = Modifier.weight(1f), color = colors.onSurfaceVariant)
-                        Text(card?.number?.takeIf { it.isNotBlank() }?.let { "尾号 ${it.takeLast(4)}" }.orEmpty(), fontSize = 11.sp, color = colors.onSurfaceVariant)
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable internal fun CodePage(vm: CampusViewModel) {
-    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(18.dp)) {
-        Paper {
-            Text(vm.currentCard?.name ?: "校园卡", fontSize = 16.sp)
-            Spacer(Modifier.height(20.dp))
-            Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(12.dp)).background(Color.White), contentAlignment = Alignment.Center) {
-                val code = vm.code
-                if (code != null && vm.codeSeconds > 0) {
-                    val bitmap = remember(code.value) {
-                        val matrix = QRCodeWriter().encode(code.value, BarcodeFormat.QR_CODE, 800, 800, mapOf(EncodeHintType.MARGIN to 2))
-                        Bitmap.createBitmap(IntArray(800 * 800) { i -> if (matrix[i % 800, i / 800]) android.graphics.Color.BLACK else android.graphics.Color.WHITE }, 800, 800, Bitmap.Config.ARGB_8888).asImageBitmap()
-                    }
-                    Image(bitmap, "校园付款二维码", Modifier.fillMaxSize())
-                } else if (vm.codeBusy) CircularProgressIndicator(Modifier.size(26.dp), strokeWidth = 2.dp)
-                else Text(vm.codeError ?: "付款码已隐藏", color = Color(0xFF343A31), fontSize = 14.sp, modifier = Modifier.padding(20.dp))
-            }
-            Text(if (vm.code != null) "${vm.codeSeconds} 秒后更新" else "", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 16.dp))
-            TextButton(onClick = vm::generateCode, enabled = !vm.codeBusy, modifier = Modifier.align(Alignment.CenterHorizontally)) { Text("刷新付款码") }
-        }
-        if (vm.methods.size > 1) vm.methods.forEach { method ->
-            Row(Modifier.fillMaxWidth().clickable { vm.selectMethod(method.id) }, verticalAlignment = Alignment.CenterVertically) {
-                RadioButton(selected = vm.selectedMethod == method.id, onClick = { vm.selectMethod(method.id) }); Text(method.name, fontSize = 14.sp)
-            }
-        }
-        Paper {
-            StartupSetting(vm)
-            HorizontalDivider(Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.outlineVariant)
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("出示时提亮并保持常亮", fontSize = 14.sp, modifier = Modifier.weight(1f).padding(end = 12.dp))
-                Switch(checked = vm.brightCode, onCheckedChange = vm::updateBrightCode)
-            }
-        }
-    }
-}
-
-@Composable internal fun StartupSetting(vm: CampusViewModel) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text("启动时打开付款码", fontSize = 15.sp, modifier = Modifier.weight(1f).padding(end = 12.dp))
-        Switch(checked = vm.startupCode, onCheckedChange = vm::updateStartupCode)
-    }
-}
-@Composable internal fun BillsPage(vm: CampusViewModel) {
-    var detail by remember { mutableStateOf<Bill?>(null) }
-    var monthMenu by remember { mutableStateOf(false) }
-    val allMonths = vm.billMonth == null
-    val periodTitle = vm.billMonth?.let { "${it.year} 年 ${it.monthValue} 月" } ?: "全部月份"
-    Refreshable(vm.billSyncBusy, vm::refreshBills) {
-        LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(0.dp), contentPadding = PaddingValues(bottom = 22.dp)) {
-            item {
-                Row(Modifier.fillMaxWidth().padding(bottom = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Box {
-                        Surface(shape = RoundedCornerShape(10.dp), color = MaterialTheme.colorScheme.surface,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = .4f)), modifier = Modifier.clickable { monthMenu = true }) {
-                            Row(Modifier.padding(horizontal = 10.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Text(periodTitle, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
-                                Icon(Icons.Outlined.ExpandMore, "选择月份", Modifier.padding(start = 5.dp).size(17.dp), tint = MaterialTheme.colorScheme.primary)
-                            }
-                        }
-                        DropdownMenu(expanded = monthMenu, onDismissRequest = { monthMenu = false }, modifier = Modifier.heightIn(max = 380.dp).background(MaterialTheme.colorScheme.surface)) {
-                            DropdownMenuItem(text = { Text((if (allMonths) "✓ " else "") + "全部月份", color = MaterialTheme.colorScheme.primary) }, onClick = { vm.changeBillMonth(null); monthMenu = false })
-                            vm.billMonths.forEach { month ->
-                                val selected = vm.billMonth == month
-                                DropdownMenuItem(text = { Text((if (selected) "✓ " else "") + "${month.year} 年 ${month.monthValue} 月" + if (month == YearMonth.now()) "（当月）" else "", fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal) }, onClick = { vm.changeBillMonth(month); monthMenu = false })
-                            }
-                        }
-                    }
-                    Spacer(Modifier.weight(1f))
-                    vm.billTotal?.let { Text("$it 笔", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                }
-            }
-            item { Paper(Modifier.padding(bottom = 10.dp)) {
-                Row(Modifier.fillMaxWidth()) {
-                    Column(Modifier.weight(1f)) { Text(if (allMonths) "全部支出" else "本月支出", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant); Text(vm.billExpenses?.let { "¥ ${Money.yuan(it)}" } ?: "—", fontSize = 21.sp, modifier = Modifier.padding(top = 6.dp)) }
-                    Column(Modifier.weight(1f)) { Text(if (allMonths) "全部收入" else "本月收入", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant); Text(vm.billIncome?.let { "¥ ${Money.yuan(it)}" } ?: "—", fontSize = 21.sp, modifier = Modifier.padding(top = 6.dp)) }
-                }
-                if (vm.billSummaryBusy) LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 14.dp))
-                vm.billSummaryError?.let { message -> Text(message, fontSize = 12.sp, modifier = Modifier.padding(top = 12.dp)); TextButton(onClick = vm::refreshBills) { Text("重试统计") } }
-            } }
-            item { Row(Modifier.padding(bottom = 6.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                vm.billTypes.forEach { t -> FilterChip(selected = vm.billType == t.id, onClick = { vm.changeBillType(t.id) }, label = { Text(t.name) }) }
-            } }
-            itemsIndexed(vm.billRecords) { index, bill ->
-                val month = bill.time.take(7)
-                if (allMonths && (index == 0 || vm.billRecords[index - 1].time.take(7) != month)) Text(month.replace("-", " 年 ") + " 月", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 10.dp, bottom = 12.dp))
-                Column(Modifier.fillMaxWidth().clickable { detail = bill }) {
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 2.dp, vertical = 13.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f).padding(end = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) { Text(bill.title, maxLines = 2, overflow = TextOverflow.Ellipsis, fontSize = 14.sp); Text(bill.time, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                        Text(bill.displayAmount, fontSize = 15.sp, fontWeight = FontWeight.Medium, fontFamily = FontFamily.Monospace)
-                    }
-                    HorizontalDivider(thickness = .5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .65f))
-                }
-            }
-            item {
-                when {
-                    vm.billError != null -> { Text(vm.billError!!, fontSize = 13.sp); TextButton(onClick = { vm.loadBills(vm.billRecords.isEmpty(), force = true) }) { Text("重试") } }
-                    vm.billBusy -> Box(Modifier.fillMaxWidth().padding(20.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp) }
-                    vm.billSyncBusy -> LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 12.dp))
-                    vm.billRecords.isEmpty() -> Text("所选范围暂无账单", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(16.dp))
-                    vm.billHasMore -> TextButton(onClick = { vm.loadBills() }, modifier = Modifier.fillMaxWidth()) { Text("加载更多") }
-                }
-            }
-        }
-    }
-    detail?.let { b -> AlertDialog(onDismissRequest = { detail = null }, title = { Text("账单详情") }, text = {
-        Column(Modifier.heightIn(max = 400.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            Text(b.displayAmount, fontSize = 29.sp)
-            listOf("交易" to b.title, "时间" to b.time, "商户" to b.merchant, "学校摘要" to b.description, "支付方式" to b.payment, "卡余额" to b.balance?.let { "¥ ${Money.yuan(it)}" }.orEmpty()).filter { it.second.isNotBlank() }.forEach { (k, v) -> Text("$k  $v", fontSize = 14.sp) }
-        }
-    }, confirmButton = { TextButton(onClick = { detail = null }) { Text("关闭") } }) }
-}
 @Composable internal fun ElectricPage(vm: CampusViewModel, pay: (Dorm, String, Long) -> Unit) {
     var picker by remember { mutableIntStateOf(-1) }
     var quantity by rememberSaveable { mutableStateOf("") }
@@ -277,10 +119,16 @@ import java.time.YearMonth
 
 @Composable private fun OptionPicker(title: String, options: List<ElectricOption>, dismiss: () -> Unit, select: (ElectricOption) -> Unit) {
     var search by remember { mutableStateOf("") }
+    val matches = remember(options, search) { options.filter { it.name.contains(search, ignoreCase = true) } }
     AlertDialog(onDismissRequest = dismiss, title = { Text(title) }, text = {
         Column {
             if (options.size > 10) OutlinedTextField(value = search, onValueChange = { search = it }, label = { Text("搜索") }, singleLine = true, modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp))
-            LazyColumn(Modifier.heightIn(max = 330.dp)) { itemsIndexed(options.filter { it.name.contains(search, true) }) { _, item -> Text(item.name, fontSize = 16.sp, modifier = Modifier.fillMaxWidth().clickable { select(item) }.padding(vertical = 17.dp)) } }
+            LazyColumn(Modifier.heightIn(max = 330.dp)) {
+                items(matches) { item ->
+                    Text(item.name, fontSize = 16.sp, modifier = Modifier.fillMaxWidth()
+                        .clickable { select(item) }.padding(vertical = 17.dp))
+                }
+            }
         }
     }, confirmButton = { TextButton(onClick = dismiss) { Text("取消") } })
 }

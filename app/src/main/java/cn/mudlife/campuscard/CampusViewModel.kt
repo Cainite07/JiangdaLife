@@ -33,22 +33,15 @@ class CampusViewModel(app: Application) : AndroidViewModel(app) {
     var paymentChecking by mutableStateOf(false); private set
     private var paymentJob: Job? = null
     private var lastPaymentCheck = 0L
-    var billRecords by mutableStateOf(emptyList<Bill>()); private set
-    val billTypes = BillPolicy.filters
     var billBusy by mutableStateOf(false); private set
+    var billArchiveWarning by mutableStateOf<String?>(null); private set
+    private var archiveWritePending = false
+    private var archiveNeedsRebuild = false
     var billError by mutableStateOf<String?>(null); private set
     var billMonth by mutableStateOf(BillPeriodPolicy.restore(session.billPeriod)); private set
-    var billType by mutableStateOf(""); private set
-    var billIncome by mutableStateOf<Long?>(null); private set
-    var billExpenses by mutableStateOf<Long?>(null); private set
-    var billHasMore by mutableStateOf(false); private set
-    var billSummaryBusy by mutableStateOf(false); private set
-    var billSummaryError by mutableStateOf<String?>(null); private set
-    var billTotal by mutableStateOf<Long?>(null); private set
     var billSyncBusy by mutableStateOf(false); private set
     var billRefreshRevision by mutableIntStateOf(0); private set
-    var billMonths by mutableStateOf(listOf(YearMonth.now())); private set
-    private val billArchive = BillArchiveStore(app)
+    private val billArchive by lazy { BillArchiveStore(app) }
     var allBills by mutableStateOf(emptyList<Bill>()); private set
     var billsComplete by mutableStateOf(false); private set
     private var billsOwner = ""
@@ -59,10 +52,8 @@ class CampusViewModel(app: Application) : AndroidViewModel(app) {
     private var syncingBillMonth: YearMonth? = null
     private var fetchingBillMonth: YearMonth? = null
     private var manualBillRefresh = false
-    private var billLimit = 30
     private var billJob: Job? = null
     private var billForeground: CompletableDeferred<Unit>? = null
-    private var billSummaryJob: Job? = null
     private var billGeneration = 0
     var electricBusy by mutableStateOf(false); private set
     var electricError by mutableStateOf<String?>(null); private set
@@ -120,11 +111,16 @@ class CampusViewModel(app: Application) : AndroidViewModel(app) {
                 favorites = readFavorites()
                 hasSession = true; needsLogin = false; error = null; updatedAt = System.currentTimeMillis()
             } catch (_: LoginExpired) {
+                if (requestToken != session.token) return@launch
                 needsLogin = true; error = "学校会话需要更新，本机登录记录已保留"; hideCode()
             } catch (e: IOException) {
+                if (requestToken != session.token) return@launch
                 error = e.takeIf { it is SchoolFailure }?.message ?: "暂时连接不上学校服务，请检查网络后重试。登录已保留。"
-            } catch (_: Exception) { error = "学校数据暂时无法识别，登录已保留，请稍后重试" }
-            finally { busy = false }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (_: Exception) {
+                if (requestToken == session.token) error = "学校数据暂时无法识别，登录已保留，请稍后重试"
+            }
+            finally { if (requestToken == session.token) busy = false }
         }
     }
     fun authenticated() {
@@ -230,49 +226,11 @@ class CampusViewModel(app: Application) : AndroidViewModel(app) {
     }
     fun updateStartupCode(value: Boolean) { startupCode = value; session.startupCode = value }
     fun updateBrightCode(value: Boolean) { brightCode = value; session.brightCode = value }
-    fun changeBillMonth(month: YearMonth?) {
-        session.billPeriod = BillPeriodPolicy.save(month)
-        if (month == billMonth) return
-        billMonth = month; billLimit = 30; rebuildBills(); if (!billsComplete) loadBillSummary()
-    }
-    fun changeBillType(type: String) {
-        if (type == billType || type !in billTypes.map { it.id }) return
-        billType = type; billLimit = 30; rebuildBills()
-    }
     fun enterBills(month: YearMonth?) = syncBills(month, false)
     fun refreshBills(month: YearMonth?) = syncBills(month, true)
-    fun refreshBills() { syncBills(billMonth, true) }
     fun billMonthComplete(month: YearMonth?) = billsComplete || (month != null && month in billMonthTimes)
     fun hasBillCache(month: YearMonth?) = billMonthComplete(month) || (month == null && billMonthTimes.isNotEmpty())
 
-    fun loadBills(reset: Boolean = false, force: Boolean = false) {
-        if (reset || force || billError != null) syncBills(billMonth, force = true)
-        else { billLimit += 30; rebuildBills() }
-    }
-    private fun rebuildBills() {
-        val rows = BillLedger.select(allBills, billMonth, billType)
-        billRecords = rows.take(billLimit); billHasMore = rows.size > billLimit
-        billMonths = BillLedger.months(allBills)
-        billTotal = if (billsComplete) rows.size.toLong() else null
-        if (billsComplete) {
-            billSummaryJob?.cancel(); billSummaryBusy = false; billSummaryError = null
-            val summary = BillLedger.summary(allBills, billMonth)
-            billIncome = summary.income; billExpenses = summary.expenses
-        }
-    }
-    private fun loadBillSummary() {
-        billSummaryJob?.cancel()
-        val month = billMonth; val generation = billGeneration
-        billIncome = null; billExpenses = null; billSummaryBusy = true; billSummaryError = null
-        billSummaryJob = viewModelScope.launch {
-            try {
-                val result = api.billSummary(month)
-                if (generation == billGeneration && month == billMonth && !billsComplete) { billIncome = result.income; billExpenses = result.expenses }
-            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
-            catch (e: Exception) { if (generation == billGeneration && month == billMonth) billSummaryError = featureFailure(e, "统计暂时无法加载") }
-            finally { if (generation == billGeneration && month == billMonth) billSummaryBusy = false }
-        }
-    }
     private fun syncBills(month: YearMonth?, force: Boolean): Job? {
         val owner = session.paymentAccount
         if (!hasSession || owner.isBlank() || needsLogin) return null
@@ -298,7 +256,16 @@ class CampusViewModel(app: Application) : AndroidViewModel(app) {
         billJob = viewModelScope.launch {
             try {
                 if (!billCacheRestored) {
-                    val stored = billArchive.read(owner)
+                    val stored = try {
+                        billArchive.read(owner)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        ensureBillOwner(owner, generation)
+                        archiveNeedsRebuild = true
+                        billArchiveWarning = "本机学校账单缓存暂不可读，正在重新同步"
+                        null
+                    }
                     ensureBillOwner(owner, generation)
                     billCacheRestored = true
                     if (stored != null) {
@@ -307,9 +274,9 @@ class CampusViewModel(app: Application) : AndroidViewModel(app) {
                         billsComplete = stored.savedAt > 0
                         billMonthTimes = stored.months
                         billBusy = !hasBillCache(month)
-                        rebuildBills()
                     }
                 }
+                var savedDuringSync = false
                 for (requested in target) {
                     val revision = dirtyBillMonths[requested]
                     val savedAt = billMonthTimes[requested] ?: billHistorySavedAt
@@ -324,9 +291,11 @@ class CampusViewModel(app: Application) : AndroidViewModel(app) {
                     billMonthTimes = billMonthTimes + (requested to System.currentTimeMillis())
                     if (dirtyBillMonths[requested] == revision) dirtyBillMonths.remove(requested)
                     billBusy = !hasBillCache(month)
-                    rebuildBills()
-                    billArchive.write(owner, BillArchive(allBills, billHistorySavedAt, billMonthTimes))
-                    ensureBillOwner(owner, generation)
+                    saveBillArchive(owner, generation, requested, fresh)
+                    savedDuringSync = true
+                }
+                if (!savedDuringSync && archiveWritePending && (force || billArchiveWarning == null)) {
+                    saveBillArchive(owner, generation)
                 }
                 billBusy = false
                 billSyncBusy = false
@@ -338,8 +307,7 @@ class CampusViewModel(app: Application) : AndroidViewModel(app) {
                     allBills = (history.filterNot { it.time.take(7) in alreadySynced } + allBills).sortedByDescending { it.time }
                     billHistorySavedAt = System.currentTimeMillis()
                     billsComplete = true
-                    rebuildBills()
-                    billArchive.write(owner, BillArchive(allBills, billHistorySavedAt, billMonthTimes))
+                    saveBillArchive(owner, generation)
                 }
             } catch (e: kotlinx.coroutines.CancellationException) { throw e }
             catch (e: Exception) {
@@ -355,6 +323,22 @@ class CampusViewModel(app: Application) : AndroidViewModel(app) {
         }
         return foreground
     }
+    private suspend fun saveBillArchive(owner: String, generation: Int, month: YearMonth? = null, fresh: List<Bill> = emptyList()) {
+        // A partially refetched month must never replace unreadable history.
+        if (archiveNeedsRebuild && !billsComplete) return
+        val fullSnapshot = archiveWritePending || archiveNeedsRebuild || month == null
+        archiveWritePending = true
+        val result = if (month != null && !fullSnapshot) {
+            billArchive.writeMonth(owner, month, fresh, billMonthTimes.getValue(month))
+        } else {
+            billArchive.write(owner, BillArchive(allBills, billHistorySavedAt, billMonthTimes))
+        }
+        ensureBillOwner(owner, generation)
+        billArchiveWarning = result.warning
+        archiveWritePending = result != BillArchiveStore.WriteResult.SAVED
+        if (!archiveWritePending) archiveNeedsRebuild = false
+    }
+
     private suspend fun ensureBillOwner(owner: String, generation: Int) {
         kotlinx.coroutines.currentCoroutineContext().ensureActive()
         if (generation != billGeneration || session.paymentAccount != owner) throw CancellationException("Bill account changed")
@@ -371,14 +355,16 @@ class CampusViewModel(app: Application) : AndroidViewModel(app) {
         return fresh
     }
     private fun resetBills() {
-        billJob?.cancel(); billSummaryJob?.cancel(); billGeneration++
+        billArchiveWarning = null
+        archiveWritePending = false
+        archiveNeedsRebuild = false
+        billJob?.cancel(); billGeneration++
         billForeground?.complete(Unit)
         billForeground = null
         allBills = emptyList(); billsComplete = false; billsOwner = ""; billHistorySavedAt = 0
-        billMonthTimes = emptyMap(); dirtyBillMonths.clear(); billCacheRestored = false; syncingBillMonth = null; billLimit = 30
+        billMonthTimes = emptyMap(); dirtyBillMonths.clear(); billCacheRestored = false; syncingBillMonth = null
         fetchingBillMonth = null
-        billRecords = emptyList(); billTotal = null; billIncome = null; billExpenses = null
-        billBusy = false; billSyncBusy = false; billSummaryBusy = false; billError = null; billSummaryError = null; billMonths = listOf(YearMonth.now())
+        billBusy = false; billSyncBusy = false; billError = null
     }
     private fun readFavorites(): List<Dorm> = runCatching { JSONArray(session.electricFavorites).objects().mapNotNull(Dorm::parse) }.getOrDefault(emptyList())
     private fun saveFavorites() { session.electricFavorites = JSONArray().apply { favorites.forEach { put(it.toJson()) } }.toString() }

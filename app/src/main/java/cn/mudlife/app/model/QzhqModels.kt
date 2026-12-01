@@ -11,7 +11,7 @@ data class QzhqResponse<T>(
     @SerializedName("data") val data: T? = null
 ) {
     val isSuccess: Boolean get() = errorCode == 0
-    val isSessionExpired: Boolean get() = errorCode == 8 || errorCode == 401
+    val isSessionExpired: Boolean get() = errorCode == 8 || errorCode == 401 || (!isSuccess && isExplicitSessionExpiry(message))
     fun expiresSession(requestToken: String, currentToken: String): Boolean =
         requestToken.isNotBlank() && requestToken == currentToken && isSessionExpired
 }
