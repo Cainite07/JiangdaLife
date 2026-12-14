@@ -15,6 +15,23 @@ import java.time.Instant
 import java.time.YearMonth
 
 class DeviceOrderFlowTest {
+    @Test fun widgetProbeRequiresTwoConsecutiveEndedResponses() = runBlocking {
+        val active = BaseResponse(true, OrderStatus("water-order"))
+        val ended = BaseResponse<OrderStatus>(true, null)
+        val responses = listOf(active, ended, null, ended, active, ended, ended).iterator()
+        val waits = mutableListOf<Long>()
+        var cleared = false
+        monitorDeviceOrder(
+            drinkingWater = true, foreground = true, immediate = true,
+            expectedOrderNo = { "water-order" }, current = { !cleared },
+            query = { responses.next() }, onOrder = {},
+            onEnded = { cleared = true }, pause = { waits += it }
+        )
+        assertTrue(cleared)
+        assertFalse(responses.hasNext())
+        assertEquals(listOf(0L, 200L, 200L, 2_000L, 200L, 200L, 200L), waits)
+    }
+
     @Test fun probeBacksOffAndReturnsToTheNormalInterval() = runBlocking {
         val waits = mutableListOf<Long>()
         var queries = 0

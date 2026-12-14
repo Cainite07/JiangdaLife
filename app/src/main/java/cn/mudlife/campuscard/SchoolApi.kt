@@ -15,9 +15,23 @@ class SchoolFailure(message: String) : IOException(message)
 
 data class Account(val type: String, val name: String, val balance: Long?)
 data class CampusCard(val account: String, val name: String, val owner: String, val number: String,
-    val physicalBalance: Long?, val unsettled: Long?, val accounts: List<Account>, val blocked: Boolean) {
+    val physicalBalance: Long?, val unsettled: Long?, val accounts: List<Account>, val blocked: Boolean,
+    val electronicBalance: Long? = null) {
+    internal fun withLiveBalance(live: CampusCard): CampusCard? {
+        if (account.isBlank() || account != live.account || (live.number.isNotBlank() && number != live.number)) return null
+        // Never combine the physical balance and unsettled amount from different snapshots.
+        val physical = live.physicalBalance != null && live.unsettled != null
+        return copy(
+            physicalBalance = if (physical) live.physicalBalance else physicalBalance,
+            unsettled = if (physical) live.unsettled else unsettled,
+            electronicBalance = live.balance("1") ?: electronicBalance,
+            accounts = live.accounts.ifEmpty { accounts },
+            blocked = blocked || live.blocked
+        )
+    }
+
     fun balance(type: String): Long? {
-        val electronic = if (accounts.isNotEmpty() && accounts.all { it.balance != null }) accounts.sumOf { it.balance!! } else null
+        val electronic = electronicBalance ?: if (accounts.isNotEmpty() && accounts.all { it.balance != null }) accounts.sumOf { it.balance!! } else null
         val physical = if (physicalBalance != null && unsettled != null) Math.addExact(physicalBalance, unsettled) else null
         return when (type) { "1" -> electronic; "2" -> physical; "0" -> if (electronic != null && physical != null) Math.addExact(electronic, physical) else null; else -> null }
     }
@@ -58,14 +72,38 @@ class SchoolApi(private val session: SessionStore) {
         return SchoolConfig(ec.optString("type"), fc.optString("recharge"), fc.optInt("codeRefreshTime", 60).coerceIn(5, 60))
     }
 
-    suspend fun cards(): List<CampusCard> {
-        val data = get("/berserker-app/ykt/tsm/getCampusCards").getJSONObject("data")
+    suspend fun cards(known: List<CampusCard>): List<CampusCard> {
+        // The official recharge screen queries the live card, not the card directory.
+        val live = try {
+            readCards("queryCard")
+        } catch (e: LoginExpired) {
+            throw e
+        } catch (_: IOException) {
+            emptyList()
+        } catch (_: org.json.JSONException) {
+            emptyList()
+        }
+        if (live.isNotEmpty()) {
+            val complete = live.map { card ->
+                if (card.number.isNotBlank() && card.accounts.isNotEmpty()) card
+                else known.singleOrNull { it.account == card.account }?.withLiveBalance(card)
+            }
+            if (complete.all { it != null }) return complete.filterNotNull()
+        }
+        // Only look up missing identity and recharge targets on a cold load.
+        return readCards("getCampusCards").map { card ->
+            live.singleOrNull { it.account == card.account }?.let(card::withLiveBalance) ?: card
+        }
+    }
+
+    private suspend fun readCards(method: String): List<CampusCard> {
+        val data = get("/berserker-app/ykt/tsm/$method").getJSONObject("data")
         checkBusiness(data)
         return data.optJSONArray("card").objects().map { c ->
-            CampusCard(c.getString("account"), c.optString("cardname").ifBlank { "校园卡" }, c.optString("name"), c.optString("sno"),
+            CampusCard(c.getString("account"), c.clean("cardname").ifBlank { "校园卡" }, c.clean("name"), c.clean("sno"),
                 c.longOrNull("db_balance"), c.longOrNull("unsettle_amount"),
                 c.optJSONArray("accinfo").objects().map { a -> Account(a.optString("type"), a.optString("name").ifBlank { "电子账户" }, a.longOrNull("balance")) },
-                c.optString("lostflag") == "1" || c.optString("freezeflag") == "1")
+                c.optString("lostflag") == "1" || c.optString("freezeflag") == "1", c.longOrNull("elec_accamt"))
         }
     }
 

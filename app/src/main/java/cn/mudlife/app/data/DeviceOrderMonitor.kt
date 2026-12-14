@@ -13,7 +13,7 @@ internal suspend fun monitorDeviceOrder(
     immediate: Boolean,
     expectedOrderNo: () -> String?,
     current: () -> Boolean,
-    query: suspend () -> BaseResponse<OrderStatus>,
+    query: suspend () -> BaseResponse<OrderStatus>?,
     onOrder: (String) -> Unit,
     onEnded: () -> Unit,
     pause: suspend (Long) -> Unit = { delay(it) }

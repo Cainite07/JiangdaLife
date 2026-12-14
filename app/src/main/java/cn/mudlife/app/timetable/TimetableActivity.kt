@@ -19,13 +19,17 @@ class TimetableActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Launchers can retain the previous widget PendingIntent across an upgrade.
+        if (intent.action == TodayTimetableWidget.OPEN_TODAY) {
+            startActivity(Intent(this, MainActivity::class.java).setAction(TodayTimetableWidget.OPEN_TODAY)
+                .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP))
+            finish()
+            return
+        }
         val session = SessionStore(this)
-        val fromWidget = intent.action == TodayTimetableWidget.OPEN_TODAY
-        val owner = if (fromWidget) session.timetableOwner.orEmpty()
-            else intent.getStringExtra(EXTRA_ACCOUNT).orEmpty().trim()
+        val owner = intent.getStringExtra(EXTRA_ACCOUNT).orEmpty().trim()
         if (owner.isEmpty() || owner != session.timetableOwner) {
             Toast.makeText(this, "请先选择已登录的校园账号", Toast.LENGTH_LONG).show()
-            if (fromWidget) startActivity(Intent(this, MainActivity::class.java))
             finish()
             return
         }

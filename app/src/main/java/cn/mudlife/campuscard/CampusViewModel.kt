@@ -30,6 +30,9 @@ class CampusViewModel(app: Application) : AndroidViewModel(app) {
     var startupCode by mutableStateOf(session.startupCode); private set
     var brightCode by mutableStateOf(session.brightCode); private set
     var paymentNotice by mutableStateOf<String?>(null); private set
+    var returnHomeAfterRecharge by mutableStateOf(false); private set
+    fun rechargeShown() { returnHomeAfterRecharge = false }
+    fun dismissPaymentNotice() { paymentNotice = null }
     var paymentChecking by mutableStateOf(false); private set
     private var paymentJob: Job? = null
     private var lastPaymentCheck = 0L
@@ -92,16 +95,28 @@ class CampusViewModel(app: Application) : AndroidViewModel(app) {
     private var authenticatedToken = session.token
     val currentCard get() = cards.find { it.account == selected } ?: cards.firstOrNull()
 
+    private var refreshJob: Job? = null
+    private var balanceCheck: Job? = null
+
     init { if (hasSession) refresh() }
 
-    fun refresh() {
+    fun refreshVisibleBalance() {
+        if (!needsLogin && System.currentTimeMillis() - updatedAt > 3_000) refreshBalance()
+    }
+
+    fun refresh() = refreshBalance(reloadConfig = true)
+
+    fun refreshBalance(reloadConfig: Boolean = false) {
         if (busy || !session.hasSession) return
         val requestToken = authenticatedToken
         busy = true
-        viewModelScope.launch {
+        refreshJob = viewModelScope.launch {
             try {
-                val freshConfig = api.config()
-                val freshCards = api.cards()
+                val (freshConfig, freshCards) = coroutineScope {
+                    val cardsRequest = async { api.cards(if (reloadConfig) emptyList() else cards) }
+                    val settings = config?.takeUnless { reloadConfig } ?: api.config()
+                    settings to cardsRequest.await()
+                }
                 val previousAccount = selected
                 val card = freshCards.find { it.account == selected } ?: freshCards.firstOrNull()
                 val account = card?.account.orEmpty()
@@ -123,7 +138,7 @@ class CampusViewModel(app: Application) : AndroidViewModel(app) {
             finally { if (requestToken == session.token) busy = false }
         }
     }
-    fun authenticated() {
+    fun authenticated(paymentConfirmed: Boolean = false) {
         if (authenticatedToken != session.token) {
             viewModelScope.coroutineContext.cancelChildren()
             resetBills(); hideCode()
@@ -131,7 +146,8 @@ class CampusViewModel(app: Application) : AndroidViewModel(app) {
             resetElectric()
             busy = false; authenticatedToken = session.token
         }
-        hasSession = session.hasSession; needsLogin = false; refresh()
+        hasSession = session.hasSession; needsLogin = false
+        if (!paymentConfirmed) refresh()
     }
     fun selectCard(account: String) {
         if (!session.selectAccount(authenticatedToken, account, cards.find { it.account == account })) return
@@ -147,7 +163,7 @@ class CampusViewModel(app: Application) : AndroidViewModel(app) {
     fun resume() {
         foreground = true
         if (codeVisible && hasSession && !needsLogin) generateCode()
-        if (hasSession && System.currentTimeMillis() - updatedAt > 60000) refresh()
+        if (hasSession) refreshVisibleBalance()
         checkPendingPayment()
     }
     fun checkPendingPayment() {
@@ -179,8 +195,26 @@ class CampusViewModel(app: Application) : AndroidViewModel(app) {
             billRefreshRevision++
             dirtyBillMonths[YearMonth.now()] = billRefreshRevision
         }
-        refresh()
-        if (kind == "electric" && dorm != null) refreshElectric()
+        if (kind == "card") returnHomeAfterRecharge = true
+        if (kind == "card" && owner.isNotBlank()) {
+            val before = currentCard?.balance(config?.accountType.orEmpty())
+            balanceCheck?.cancel()
+            balanceCheck = viewModelScope.launch {
+                // Don't count an older in-flight request as the post-payment query.
+                refreshJob?.join()
+                for (wait in listOf(0L, 1_500L, 3_000L)) {
+                    delay(wait)
+                    if (needsLogin || session.paymentAccount != owner) break
+                    refreshBalance()
+                    refreshJob?.join()
+                    val card = currentCard ?: break
+                    if (card.account != owner || card.balance(config?.accountType.orEmpty()) != before) break
+                }
+            }
+        } else {
+            refresh()
+            if (kind == "electric" && dorm != null) refreshElectric()
+        }
     }
     private fun hideCode() { codeGeneration++; codeJob?.cancel(); codeJob = null; code = null; codeSeconds = 0; codeBusy = false }
 
@@ -468,7 +502,7 @@ class CampusViewModel(app: Application) : AndroidViewModel(app) {
     fun logout() {
         viewModelScope.coroutineContext.cancelChildren()
         busy = false; rulesBusy = false; authenticatedToken = ""
-        paymentJob?.cancel(); paymentNotice = null; paymentChecking = false
+        paymentJob?.cancel(); paymentNotice = null; paymentChecking = false; returnHomeAfterRecharge = false
         resetBills()
         viewModelScope.launch { billArchive.clear() }
         favorites = emptyList(); resetElectric()

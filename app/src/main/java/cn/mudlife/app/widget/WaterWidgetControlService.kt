@@ -11,6 +11,8 @@ import android.content.pm.ServiceInfo
 import android.net.Uri
 import android.os.Build
 import android.os.IBinder
+import android.os.SystemClock
+import android.util.Log
 import android.widget.Toast
 import cn.mudlife.app.R
 import cn.mudlife.app.api.DeviceSessionExpired
@@ -21,6 +23,7 @@ import cn.mudlife.app.api.getDeviceInfoSafe
 import cn.mudlife.app.api.getUserProjectsSafe
 import cn.mudlife.app.api.queryUsingSafe
 import cn.mudlife.app.data.DeviceCommands
+import cn.mudlife.app.data.monitorDeviceOrder
 import cn.mudlife.app.model.ActiveOrder
 import cn.mudlife.app.model.OrderVerification
 import cn.mudlife.app.model.verifyOrder
@@ -28,7 +31,9 @@ import cn.mudlife.app.utils.PrefsHelper
 import cn.mudlife.app.utils.HapticHelper
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -42,6 +47,9 @@ class WaterWidgetControlService : Service() {
     companion object {
         private const val CHANNEL = "water_widget_control"
         private const val NOTIFICATION = 171
+        // Leave room for a widget command that arrives near the end of monitoring.
+        private const val MONITOR_WINDOW_MS = 120_000L
+        private const val LOG_TAG = "WaterWidget"
         private const val START = "start"
         private const val STOP = "stop"
         private const val HOT = "hot"
@@ -85,6 +93,8 @@ class WaterWidgetControlService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var running = 0
     private var latestStartId = 0
+    private var monitorUntil = 0L
+    private val monitors = mutableMapOf<String, Job>()
     private val service get() = NetworkModule.apiService
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -95,13 +105,13 @@ class WaterWidgetControlService : Service() {
             return START_NOT_STICKY
         }
         latestStartId = startId
-        if (running == 0) {
+        if (running == 0 && monitors.isEmpty()) {
             try {
                 val manager = getSystemService(NotificationManager::class.java)
                 manager.createNotificationChannel(NotificationChannel(CHANNEL, "桌面出水", NotificationManager.IMPORTANCE_LOW))
                 val notification = Notification.Builder(this, CHANNEL)
                     .setSmallIcon(R.drawable.ic_widget_water_drop)
-                    .setContentTitle("正在处理饮水机操作")
+                    .setContentTitle("正在同步饮水机状态")
                     .setOngoing(true)
                     .build()
                 if (Build.VERSION.SDK_INT >= 34) {
@@ -109,6 +119,7 @@ class WaterWidgetControlService : Service() {
                 } else {
                     startForeground(NOTIFICATION, notification)
                 }
+                monitorUntil = SystemClock.elapsedRealtime() + MONITOR_WINDOW_MS
             } catch (_: RuntimeException) {
                 DrinkingWaterWidget.completed(this, intent, confirmed = false)
                 Toast.makeText(this, "系统暂未允许桌面出水，请重试", Toast.LENGTH_SHORT).show()
@@ -118,6 +129,7 @@ class WaterWidgetControlService : Service() {
         }
         running++
         scope.launch {
+            val command = intent?.let(::command)
             var accepted = false
             var confirmed = false
             try {
@@ -133,9 +145,13 @@ class WaterWidgetControlService : Service() {
             } catch (_: Exception) {
                 Toast.makeText(applicationContext, "暂时无法确认饮水机状态，请检查网络或设备", Toast.LENGTH_SHORT).show()
             } finally {
-                if (accepted) DrinkingWaterWidget.completed(this@WaterWidgetControlService, intent, confirmed)
+                if (accepted && command != null) {
+                    DrinkingWaterWidget.completed(this@WaterWidgetControlService, intent, confirmed)
+                    if (scope.isActive) watchOrder(command)
+                }
                 revision.value++
-                if (--running == 0) stopSelfResult(latestStartId)
+                running--
+                stopIfIdle()
             }
         }
         return START_NOT_STICKY
@@ -160,6 +176,61 @@ class WaterWidgetControlService : Service() {
         super.onDestroy()
     }
 
+    private fun stopIfIdle() {
+        if (running == 0 && monitors.isEmpty()) stopSelfResult(latestStartId)
+    }
+
+    private fun watchOrder(command: Command) {
+        val (id, hot, owner, sn) = command
+        val order = PrefsHelper.getActiveOrders().firstOrNull { it.snCode == sn } ?: return
+        val login = PrefsHelper.loginCode
+        val startedAt = PrefsHelper.getStartedAt(sn)
+        val project = order.projectId ?: PrefsHelper.waterWidgetDevices(id).device(hot)?.projectId
+        val auth = NetworkModule.authFields(overrideProjectId = project)
+        if (auth["loginCode"] != login || auth["accountId"].isNullOrBlank()) return
+
+        fun current(): Boolean = owner == PrefsHelper.waterWidgetOwner && login == PrefsHelper.loginCode &&
+            PrefsHelper.getStartedAt(sn) == startedAt && PrefsHelper.getActiveOrders().any { it == order }
+
+        val monitor = scope.launch(start = CoroutineStart.LAZY) {
+            var expectedOrder = order.orderNo
+            try {
+                withTimeoutOrNull((monitorUntil - SystemClock.elapsedRealtime()).coerceAtLeast(0L)) {
+                    monitorDeviceOrder(
+                        drinkingWater = true, foreground = true, immediate = true,
+                        expectedOrderNo = { expectedOrder },
+                        current = ::current,
+                        query = {
+                            if (DeviceCommands.isBusy(sn)) null else {
+                                withTimeoutOrNull(3_000) { service.queryUsingSafe(snCode = sn, auth = auth) }
+                                    ?.takeUnless { DeviceCommands.isBusy(sn) }
+                            }
+                        },
+                        onOrder = { expectedOrder = it },
+                        onEnded = {
+                            if (clearRecord(sn, ::current)) {
+                                DeviceCommands.recordWaterStop(owner, sn)
+                                DrinkingWaterWidget.clearFeedback(command)
+                                revision.value++
+                            }
+                        }
+                    )
+                }
+            } finally {
+                if (monitors[sn] == coroutineContext[Job]) {
+                    monitors.remove(sn)
+                    if (current() && !DeviceCommands.isBusy(sn)) {
+                        DrinkingWaterWidget.orderUnverified(command, order)
+                    }
+                    DrinkingWaterWidget.refresh(this@WaterWidgetControlService)
+                }
+                stopIfIdle()
+            }
+        }
+        monitors[sn] = monitor
+        monitor.start()
+    }
+
     private suspend fun control(
         intent: Intent, onAccepted: () -> Unit, onConfirmed: () -> Unit
     ): String {
@@ -179,6 +250,7 @@ class WaterWidgetControlService : Service() {
         if (!DeviceCommands.acquire(sn)) return ""
         try {
             onAccepted()
+            monitors.remove(sn)?.cancel()
             DrinkingWaterWidget.accepted(this, command)
             NetworkModule.restoreFromPrefs()
             val saved = PrefsHelper.getActiveOrders().firstOrNull { it.snCode == sn }
@@ -189,18 +261,20 @@ class WaterWidgetControlService : Service() {
             // A tracked stop can use the order's project and verify ownership directly.
             // Starts and older records still validate the physical device before acting.
             val info = if (stopping && savedProject != null) null else {
-                var lookup = service.getDeviceInfoSafe(sn)
-                if ((!lookup.success || lookup.data?.snCode != sn) && device.mac.isNotBlank() && device.mac != sn) {
-                    lookup = service.getDeviceInfoSafe(device.mac)
-                }
-                lookup.data?.takeIf { lookup.success && it.snCode == sn && it.isDrinkingWater }
-                    ?: return "无法确认饮水机，请重新扫码"
+                startStage(!stopping, "device_lookup") {
+                    var lookup = service.getDeviceInfoSafe(sn)
+                    if ((!lookup.success || lookup.data?.snCode != sn) && device.mac.isNotBlank() && device.mac != sn) {
+                        lookup = service.getDeviceInfoSafe(device.mac)
+                    }
+                    lookup.data?.takeIf { lookup.success && it.snCode == sn && it.isDrinkingWater }
+                } ?: return "无法确认饮水机，请重新扫码"
             }
             val project = (savedProject ?: info?.projectId?.toString() ?: device.projectId)
                 ?.takeIf { it.isNotBlank() && it != "0" && it != "null" }
             if (!stillBound()) return "饮水机或账号已变更"
             if (NetworkModule.getAccountIdForProject(project).isNullOrBlank()) {
-                val projects = service.getUserProjectsSafe().data.orEmpty().associate { it.projectId.toString() to it.accountId.toString() }
+                val projects = startStage(!stopping, "project_accounts") { service.getUserProjectsSafe() }
+                    .data.orEmpty().associate { it.projectId.toString() to it.accountId.toString() }
                 if (!stillBound()) return "饮水机或账号已变更"
                 if (projects.isNotEmpty()) {
                     val merged = PrefsHelper.getProjectAccounts() + projects
@@ -216,8 +290,10 @@ class WaterWidgetControlService : Service() {
                 return stop(command, command.expectedOrder, auth, ::sameAccount, onConfirmed)
             }
             val showSwitch = { DrinkingWaterWidget.switchingWater(this, command) }
-            val response = DeviceCommands.afterWaterStop(owner, sn, { !stopping && stillBound() }, showSwitch) {
-                service.queryUsingSafe(snCode = sn, auth = auth)
+            val response = startStage(!stopping, "check_order") {
+                DeviceCommands.afterWaterStop(owner, sn, { !stopping && stillBound() }, showSwitch) {
+                    service.queryUsingSafe(snCode = sn, auth = auth)
+                }
             }
             if (!stillBound()) return "饮水机或账号已变更"
             val state = verifyOrder(response)
@@ -247,21 +323,34 @@ class WaterWidgetControlService : Service() {
             if (!PrefsHelper.writeDeviceOrder(sn, record)) return "无法保存用水记录"
             PrefsHelper.setStartedAt(sn, System.currentTimeMillis())
             PrefsHelper.clearAutoDiscon(sn)
-            val start = DeviceCommands.afterWaterStop(owner, sn, ::stillBound, showSwitch) {
-                service.downRateSafe(snCode = sn, auth = auth)
+            val start = startStage(true, "submit_start") {
+                DeviceCommands.afterWaterStop(owner, sn, ::stillBound, showSwitch) {
+                    service.downRateSafe(snCode = sn, auth = auth)
+                }
             }
             if (!start.success) {
                 if (DeviceCommands.isUnfinishedWaterOrder(start)) clearRecord(sn, ::sameAccount)
                 return start.displayMessage ?: "出水未确认，请检查饮水机"
             }
-            val opened = DeviceCommands.confirmOpen(service, sn, auth, start.data)
-                ?: return "出水未确认，请检查饮水机"
+            val opened = startStage(true, "confirm_start") {
+                DeviceCommands.confirmOpen(service, sn, auth, start.data, checkImmediately = true)
+            } ?: return "出水未确认，请检查饮水机"
             if (!sameAccount()) return "账号已变更，请检查饮水机状态"
             PrefsHelper.writeDeviceOrder(sn, record.copy(orderNo = opened.orderNo.orEmpty()))
             if (opened.autoDisconnectSeconds > 0) PrefsHelper.deviceDeadline(sn, opened.autoDisconnectSeconds)
             return "已开始出水".also { onConfirmed() }
         } finally {
             DeviceCommands.release(sn)
+        }
+    }
+
+    private suspend fun <T> startStage(log: Boolean, stage: String, request: suspend () -> T): T {
+        if (!cn.mudlife.app.BuildConfig.DEBUG || !log) return request()
+        val started = SystemClock.elapsedRealtime()
+        try {
+            return request()
+        } finally {
+            Log.d(LOG_TAG, "$stage: ${SystemClock.elapsedRealtime() - started} ms")
         }
     }
 

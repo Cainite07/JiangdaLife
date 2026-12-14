@@ -1,5 +1,6 @@
 package cn.mudlife.app
 
+import android.content.Intent
 import android.os.Bundle
 import android.util.AtomicFile
 import androidx.activity.ComponentActivity
@@ -25,8 +26,16 @@ import kotlinx.coroutines.withContext
 import java.io.File
 
 class MainActivity : ComponentActivity() {
+    private var openTimetable by mutableStateOf(false)
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.action == TodayTimetableWidget.OPEN_TODAY) openTimetable = true
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        openTimetable = savedInstanceState == null && intent.action == TodayTimetableWidget.OPEN_TODAY
         WindowCompat.setDecorFitsSystemWindows(window, false)
         window.statusBarColor = android.graphics.Color.TRANSPARENT
         window.navigationBarColor = android.graphics.Color.TRANSPARENT
@@ -59,7 +68,7 @@ class MainActivity : ComponentActivity() {
                             isAppearanceLightNavigationBars = !windowDark
                         }
                     }
-                    UnifiedApp(life, campus)
+                    UnifiedApp(life, campus, openTimetable) { openTimetable = false }
                 }
             }
         }

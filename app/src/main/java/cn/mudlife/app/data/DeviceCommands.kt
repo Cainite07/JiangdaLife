@@ -68,15 +68,19 @@ internal object DeviceCommands {
     data class Opened(val orderNo: String?, val autoDisconnectSeconds: Int)
 
     suspend fun confirmOpen(
-        service: QzxyService, snCode: String, auth: Map<String, String>, accepted: DownRateResult?
+        service: QzxyService, snCode: String, auth: Map<String, String>, accepted: DownRateResult?,
+        checkImmediately: Boolean = false
     ): Opened? {
         val orderNo = accepted?.orderNo?.takeIf(String::isNotBlank)
-        repeat(9) {
-            delay(700)
-            val response = ioResult { service.downRateResultSafe(snCode = snCode, auth = auth) }
+        val firstAttempt = if (checkImmediately && orderNo != null) 0 else 1
+        val query = suspend { ioResult { service.downRateResultSafe(snCode = snCode, auth = auth) } }
+        for (attempt in firstAttempt..9) {
+            if (attempt > 0) delay(700)
+            val response = if (attempt == 0) withTimeoutOrNull(700) { query() } else query()
             val data = response?.data
             if (response?.success == true && data != null &&
                 (data.snCode.isNullOrBlank() || data.snCode == snCode) &&
+                (attempt > 0 || data.orderNo == orderNo) &&
                 (orderNo == null || data.orderNo.isNullOrBlank() || data.orderNo == orderNo) &&
                 (data.state == 0 || data.result == 0 || !data.orderNo.isNullOrBlank())
             ) {

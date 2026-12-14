@@ -4,7 +4,7 @@
 
 <h1 align="center">江大生活 · Jiangda Life</h1>
 <p align="center"><b>校园日常，放在一起。</b><br>江苏大学一卡通 · 本科教务课表 · 趣智校园 · 趣智后勤热水</p>
-<p align="center">v1.5.8 &nbsp; · &nbsp; Android 8.0+ &nbsp; · &nbsp; Kotlin / Jetpack Compose</p>
+<p align="center">v1.5.9 &nbsp; · &nbsp; Android 8.0+ &nbsp; · &nbsp; Kotlin / Jetpack Compose</p>
 
 <p align="center">
   <a href="https://gitee.com/cainite/JiangdaLife/releases"><b>Gitee 国内下载</b></a> &emsp;
@@ -23,11 +23,11 @@
   <tr>
     <td width="50%" valign="top">
       <h3>首页 · 随手使用</h3>
-      <p>点校园卡余额直接出示付款码。<br>下方可扫码出水、按校区查缴宿舍电费、查看使用码。</p>
+      <p>点校园卡余额出示付款码，点右侧「充值」直接充值。<br>下方可扫码出水、按校区查缴宿舍电费、查看使用码。</p>
     </td>
     <td width="50%" valign="top">
       <h3>课表 · 查看本周</h3>
-      <p>从本科教务导入课程，或自行添加、修改。<br>在手机桌面添加「今日课表」即可查看当天安排。</p>
+      <p>从本科教务导入课程，或自行添加、修改。<br>桌面「今日课表」显示当天安排，点击可进入应用内的课表。</p>
     </td>
   </tr>
   <tr>

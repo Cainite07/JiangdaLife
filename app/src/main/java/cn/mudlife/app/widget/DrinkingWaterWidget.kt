@@ -21,6 +21,7 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.toArgb
 import cn.mudlife.app.R
 import cn.mudlife.app.data.DeviceCommands
+import cn.mudlife.app.model.ActiveOrder
 import cn.mudlife.app.model.RecentDevice
 import cn.mudlife.app.ui.theme.ThemeMode
 import cn.mudlife.app.utils.HapticHelper
@@ -74,6 +75,15 @@ class DrinkingWaterWidget : AppWidgetProvider() {
             refresh(context)
         }
 
+        internal fun clearFeedback(command: WaterWidgetControlService.Command) {
+            feedback.remove(DeviceKey(command.owner, command.sn))
+        }
+
+        internal fun orderUnverified(command: WaterWidgetControlService.Command, order: ActiveOrder) {
+            feedback[DeviceKey(command.owner, command.sn)] =
+                FeedbackEntry(Feedback("待确认", false, order), Long.MAX_VALUE)
+        }
+
         private fun postFeedback(context: Context, key: DeviceKey, state: Feedback, duration: Long) {
             val entry = FeedbackEntry(state, SystemClock.elapsedRealtime() + duration)
             feedback[key] = entry
@@ -83,7 +93,7 @@ class DrinkingWaterWidget : AppWidgetProvider() {
     }
 
     private data class DeviceKey(val owner: String, val sn: String)
-    private data class Feedback(val label: String, val pending: Boolean)
+    private data class Feedback(val label: String, val pending: Boolean, val order: ActiveOrder? = null)
     private data class FeedbackEntry(val state: Feedback, val expiresAt: Long)
 
     override fun onReceive(context: Context, intent: Intent) {
@@ -119,9 +129,11 @@ class DrinkingWaterWidget : AppWidgetProvider() {
         }
     }
 
-    private fun feedbackFor(key: DeviceKey): Feedback? {
+    private fun feedbackFor(key: DeviceKey, order: ActiveOrder?): Feedback? {
         val current = feedback[key] ?: return null
-        if (current.expiresAt > SystemClock.elapsedRealtime()) return current.state
+        if (current.expiresAt > SystemClock.elapsedRealtime() &&
+            (current.state.order == null || current.state.order == order)
+        ) return current.state
         feedback.remove(key, current)
         return null
     }
@@ -151,7 +163,7 @@ class DrinkingWaterWidget : AppWidgetProvider() {
 
 
         fun state(device: RecentDevice?) = if (device != null && owner != null)
-            feedbackFor(DeviceKey(owner, device.snCode)) else null
+            feedbackFor(DeviceKey(owner, device.snCode), orders[device.snCode]) else null
         fun working(device: RecentDevice?) =
             state(device)?.pending == true || device?.snCode?.let(DeviceCommands::isBusy) == true
         val coldPriority = working(devices.cold) || orders.containsKey(devices.cold?.snCode)

@@ -256,7 +256,7 @@ private fun RecentDrinkingDeviceRow(
     val reveal by rememberUpdatedState(onReveal)
     val tap by rememberUpdatedState(onTap)
     val shape = RoundedCornerShape(14.dp)
-    val tint = if (device.isHot) AppColors.Hot else AppColors.Accent
+    val tint = if (device.isHot) AppColors.Hot else AppColors.Cold
     val lift by animateFloatAsState(if (lifted) 1f else 0f, label = "device lift")
     val foreground = lerp(AppColors.Card, AppColors.SolidSurface, lift)
 
@@ -332,17 +332,17 @@ private fun RecentDrinkingDeviceRow(
                 .background(foreground, shape)
                 .semantics { customActions = accessibilityActions }
                 .then(reorderGesture)
-                .heightIn(min = 58.dp).padding(horizontal = 4.dp, vertical = 6.dp),
+                .heightIn(min = 62.dp).padding(horizontal = 10.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
-                Modifier.size(36.dp).clip(RoundedCornerShape(12.dp)).background(tint.copy(alpha = .09f)),
+                Modifier.size(36.dp).clip(RoundedCornerShape(12.dp)).background(tint.copy(alpha = .16f)),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(deviceSymbol(if (device.isHot) "♨️" else "❄️"), null, Modifier.size(20.dp), tint = tint)
             }
             Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
-                Text(device.cleanName, fontSize = 14.sp, fontWeight = FontWeight.Medium,
+                Text(device.cleanName, fontSize = 15.sp, fontWeight = FontWeight.Medium,
                     color = AppColors.TextPrimary, maxLines = 2)
                 Text("编号 ${device.snCode.substringAfterLast(",").takeLast(8)}", fontSize = 12.sp,
                     color = AppColors.TextSecondary, modifier = Modifier.padding(top = 3.dp))

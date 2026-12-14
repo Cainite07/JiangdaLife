@@ -1,11 +1,11 @@
 {
-  "versionCode": 49,
-  "versionName": "1.5.8",
-  "releaseDate": "2026-12-01",
-  "title": "江大生活 · Jiangda Life v1.5.8",
-  "changelog": "· 课表和考试导入显示四步进度，优先复用学校会话；重复认证跳转时可返回或重试连接。\n· 账号管理显示验证中、暂无法验证或已过期，支持手动重试。临时断网保留登录记录。\n· 校园卡历史账单迁移到加密的按月归档。刷新单月时保留其他月份，待核实明细会说明为何暂不计入支出。\n· 改进趣智校园和后勤的会话失效处理，避免旧请求影响新账号；移除旧版运行诊断日志。",
-  "downloadUrl": "https://github.com/Cainite07/JiangdaLife/releases/download/v1.5.8/JiangdaLife-1.5.8.apk",
+  "versionCode": 50,
+  "versionName": "1.5.9",
+  "releaseDate": "2026-12-14",
+  "title": "江大生活 · Jiangda Life v1.5.9",
+  "changelog": "· 首页校园卡右侧可直接充值，点击余额仍可出示付款码。付款码下方可查看余额，下拉可刷新付款码和余额。\n· 加快校园卡余额同步。学校确认充值成功后自动返回首页并核对最新余额。\n· 从桌面「今日课表」打开应用内的课表，可直接切换其他标签，按返回键回到首页。\n· 从桌面饮水小组件出水后，按饮水机实体键停止时，小组件会自动核对并更新状态。网络异常时保留待确认提示。\n· 调整首页、账单和充值页的配色与排版，让余额、常用功能和选中的充值金额更清晰。",
+  "downloadUrl": "https://github.com/Cainite07/JiangdaLife/releases/download/v1.5.9/JiangdaLife-1.5.9.apk",
   "mirrors": [
-    "https://gitee.com/cainite/JiangdaLife/releases/download/v1.5.8/JiangdaLife-1.5.8.apk"
+    "https://gitee.com/cainite/JiangdaLife/releases/download/v1.5.9/JiangdaLife-1.5.9.apk"
   ]
 }

@@ -85,7 +85,15 @@ object AppColors {
 @Composable
 fun MudLifeThemeSpecific(appearance: AppAppearance, content: @Composable () -> Unit) {
     val dark = appearance.mode.resolve(isSystemInDarkTheme()) == ThemeMode.DARK
-    val set = appearance.palette.colors(dark)
+    val set = remember(appearance.palette, dark) {
+        val palette = appearance.palette.colors(dark)
+        palette.copy(
+            Background = lerp(palette.Background, Color.Black, if (dark) .10f else .018f),
+            TextSecondary = lerp(palette.TextSecondary, palette.TextPrimary, .13f),
+            ActiveBg = lerp(palette.ActiveBg, palette.Accent, .055f),
+            Border = lerp(palette.Border, palette.TextPrimary, .05f)
+        )
+    }
     val scheme = if (dark) darkColorScheme(
         primary = set.Accent,
         primaryContainer = set.ActiveBg,

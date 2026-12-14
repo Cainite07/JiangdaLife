@@ -15,18 +15,13 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import cn.mudlife.app.model.CampusBillCategory
@@ -315,43 +310,14 @@ import java.time.YearMonth
 
 @Composable private fun CampusBalance(vm: CampusViewModel, login: () -> Unit, recharge: () -> Unit) {
     val context = LocalContext.current
+    LaunchedEffect(vm) { vm.refreshVisibleBalance() }
     val card = vm.currentCard
     val signedIn = vm.hasSession && !vm.needsLogin
-    val balance = if (signedIn) card?.balance(vm.config?.accountType.orEmpty()) else null
-    val faceInk = if (AppColors.isDark) AppColors.TextPrimary else AppColors.OnAccent
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Surface(shape = RoundedCornerShape(18.dp), color = if (AppColors.isDark) AppColors.ActiveBg else AppColors.Accent) {
-            Box {
-                Canvas(Modifier.matchParentSize()) {
-                    val center = Offset(size.width + 10.dp.toPx(), size.height + 25.dp.toPx())
-                    for (radius in listOf(66.dp, 84.dp, 102.dp)) {
-                        drawCircle(faceInk.copy(alpha = .11f), radius.toPx(), center, style = Stroke(1.dp.toPx()))
-                    }
-                }
-                Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 16.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Outlined.CreditCard, null, Modifier.size(18.dp), tint = faceInk)
-                        Spacer(Modifier.width(7.dp))
-                        Text(if (balance != null && vm.error != null) "卡内余额 · 上次同步" else "卡内余额",
-                            Modifier.weight(1f), fontSize = 13.sp, color = faceInk)
-                        if (signedIn && card != null && card.name.isNotBlank() && card.name != "校园卡") {
-                            Text(card.name, Modifier.widthIn(max = 126.dp).padding(start = 8.dp), color = faceInk,
-                                fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                    }
-                    Spacer(Modifier.height(12.dp))
-                    if (balance != null) Text(buildAnnotatedString {
-                        withStyle(SpanStyle(fontSize = 22.sp)) { append("¥ ") }
-                        append(Money.yuan(balance))
-                    }, color = faceInk, fontSize = 38.sp, lineHeight = 45.sp, fontFamily = FontFamily.Serif,
-                        fontWeight = FontWeight.Medium)
-                    else Text(when {
-                        vm.needsLogin -> "学校登录已过期"
-                        !vm.hasSession -> "未登录学校账号"
-                        vm.busy -> "正在获取余额"
-                        else -> "暂未获取余额"
-                    }, color = faceInk, fontSize = 20.sp, lineHeight = 29.sp)
-                }
+        CampusBalanceFace(vm) { ink ->
+            if (signedIn && card != null && card.name.isNotBlank() && card.name != "校园卡") {
+                Text(card.name, Modifier.widthIn(max = 126.dp).padding(start = 8.dp), color = ink,
+                    fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
         if (signedIn && vm.cards.size > 1) Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -365,7 +331,7 @@ import java.time.YearMonth
         Button(onClick = { HapticHelper.tick(context); if (signedIn) recharge() else login() },
             enabled = !signedIn || card?.blocked == false, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
             shape = RoundedCornerShape(12.dp), colors = ButtonDefaults.buttonColors(
-                containerColor = AppColors.ActiveBg, contentColor = AppColors.Accent)) {
+                containerColor = AppColors.Accent, contentColor = AppColors.OnAccent)) {
             Icon(if (signedIn) Icons.Outlined.Add else Icons.Outlined.Login, null, Modifier.size(18.dp))
             Spacer(Modifier.width(7.dp))
             Text(when {

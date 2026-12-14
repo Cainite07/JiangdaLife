@@ -40,7 +40,7 @@ import androidx.compose.ui.unit.sp
     }
     LaunchedEffect(targets) { if (targets.none { it.first == target }) target = targets.firstOrNull()?.first.orEmpty() }
     val fen = preset ?: Money.parseYuan(custom)
-    val valid = RechargePolicy.allowed(fen, rules) && targets.any { it.first == target }
+    val valid = !card.blocked && RechargePolicy.allowed(fen, rules) && targets.any { it.first == target }
     val colors = MaterialTheme.colorScheme
     Column(Modifier.fillMaxSize().imePadding()) {
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(20.dp)) {
@@ -55,19 +55,20 @@ import androidx.compose.ui.unit.sp
                 }
             }
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("选择金额", fontSize = 12.sp, color = colors.onSurfaceVariant)
+                Text("选择金额", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = colors.onSurface)
                 RechargePolicy.presets.chunked(2).forEach { pair ->
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         pair.forEach { amount ->
-                            val selected = preset == amount
-                            Surface(onClick = { focus.clearFocus(); preset = amount; custom = "" }, enabled = RechargePolicy.allowed(amount, rules),
+                            val allowed = RechargePolicy.allowed(amount, rules)
+                            val selected = allowed && preset == amount
+                            Surface(onClick = { focus.clearFocus(); preset = amount; custom = "" }, enabled = allowed,
                                 modifier = Modifier.weight(1f).height(60.dp), shape = RoundedCornerShape(13.dp),
-                                color = if (selected) colors.secondaryContainer else colors.surface,
+                                color = if (selected) colors.primary else colors.surface,
                                 border = BorderStroke(if (selected) 1.4.dp else .7.dp, if (selected) colors.primary else colors.outline)) {
                                 Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
                                     Text((amount / 100).toString(), fontSize = 22.sp, fontWeight = FontWeight.Medium,
-                                        color = if (RechargePolicy.allowed(amount, rules)) colors.onSurface else colors.onSurfaceVariant.copy(alpha = .4f))
-                                    Text(" 元", fontSize = 11.sp, color = colors.onSurfaceVariant)
+                                        color = when { selected -> colors.onPrimary; allowed -> colors.onSurface; else -> colors.onSurfaceVariant.copy(alpha = .4f) })
+                                    Text(" 元", fontSize = 12.sp, color = if (selected) colors.onPrimary else colors.onSurfaceVariant)
                                 }
                             }
                         }

@@ -4,6 +4,20 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class SessionPolicyTest {
+    @Test fun liveBalanceUsesSchoolTotalAndKeepsRechargeTargets() {
+        val saved = CampusCard("A", "Card", "", "student", 500, -20, listOf(Account("1", "Wallet", 100)), false)
+        val live = saved.copy(number = "", accounts = emptyList(), electronicBalance = 250, physicalBalance = 600, unsettled = null)
+        val merged = saved.withLiveBalance(live)!!
+        assertEquals(250L, merged.balance("1"))
+        assertEquals(480L, merged.balance("2"))
+        assertEquals(730L, merged.balance("0"))
+        assertEquals(saved.accounts, merged.accounts)
+        assertEquals(0L, merged.withLiveBalance(live.copy(electronicBalance = 0))!!.balance("1"))
+        assertTrue(saved.withLiveBalance(live.copy(blocked = true))!!.blocked)
+        assertNull(saved.withLiveBalance(live.copy(account = "B")))
+        assertNull(saved.withLiveBalance(live.copy(number = "another")))
+    }
+
     @Test fun billPeriodDefaultsToCurrentMonthAndPreservesExplicitSelections() {
         val today = java.time.YearMonth.of(2026, 10)
         assertEquals(today, BillPeriodPolicy.restore("", today))

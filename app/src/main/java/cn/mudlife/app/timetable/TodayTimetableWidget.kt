@@ -294,7 +294,9 @@ class TodayTimetableWidget : AppWidgetProvider() {
                 val today = now.toLocalDate()
                 val model = TodayAgenda.read(context, today)
                 val visible = model.remaining(now.toLocalTime())
-                val open = Intent(context, TimetableActivity::class.java).setAction(OPEN_TODAY)
+                val open = Intent(context, cn.mudlife.app.MainActivity::class.java)
+                    .setAction(OPEN_TODAY)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
                 val click = PendingIntent.getActivity(context, 1, open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
                 for (id in ids) {
                     manager.updateAppWidget(id, sizedAgendaCard(context, visible, now.toLocalTime(), click,

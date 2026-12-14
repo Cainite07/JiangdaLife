@@ -62,7 +62,7 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 
 @Composable
-fun UnifiedApp(life: MainViewModel, campus: CampusViewModel) {
+fun UnifiedApp(life: MainViewModel, campus: CampusViewModel, openTimetable: Boolean, timetableOpened: () -> Unit) {
     val activity = LocalContext.current as ComponentActivity
     val timetableFeature = activity.application as TimetableFeature
     val timetableOwner = remember(campus.hasSession, campus.selected, campus.currentCard?.number, campus.updatedAt) {
@@ -112,6 +112,20 @@ fun UnifiedApp(life: MainViewModel, campus: CampusViewModel) {
             else if (page == "setup") page = ""
         }
     }
+    LaunchedEffect(openTimetable) {
+        if (openTimetable) {
+            tab = 1
+            page = ""
+            timetableOpened()
+        }
+    }
+    LaunchedEffect(campus.returnHomeAfterRecharge) {
+        if (campus.returnHomeAfterRecharge) {
+            tab = 0
+            page = ""
+            campus.rechargeShown()
+        }
+    }
     var campusLogin by rememberSaveable { mutableStateOf(false) }
     var featureBack by rememberSaveable { mutableIntStateOf(2) }
     var rechargeBack by rememberSaveable { mutableStateOf("") }
@@ -128,8 +142,9 @@ fun UnifiedApp(life: MainViewModel, campus: CampusViewModel) {
     val snackbar = remember { SnackbarHostState() }
     val school = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         if (it.resultCode == Activity.RESULT_OK) {
-            campus.authenticated()
-            if (it.data?.getBooleanExtra("payment_confirmed", false) == true)
+            val confirmed = it.data?.getBooleanExtra("payment_confirmed", false) == true
+            campus.authenticated(paymentConfirmed = confirmed)
+            if (confirmed)
                 campus.confirmedPayment(it.data?.getStringExtra("payment_kind").orEmpty())
         } else if (campus.hasSession) campus.refresh()
     }
@@ -186,7 +201,12 @@ fun UnifiedApp(life: MainViewModel, campus: CampusViewModel) {
     LaunchedEffect(waterOrderRevision, foreground) {
         if (loggedIn && foreground) life.reloadDeviceOrders()
     }
-    LaunchedEffect(campus.paymentNotice) { campus.paymentNotice?.let { snackbar.showSnackbar(it) } }
+    LaunchedEffect(campus.paymentNotice, campus.billRefreshRevision) {
+        campus.paymentNotice?.let {
+            snackbar.showSnackbar(it)
+            campus.dismissPaymentNotice()
+        }
+    }
     // A restored task may still carry the old balance-detail route.
     val onCardPage = page == "card" || page == "balance"
     val codeVisible = onCardPage && campus.hasSession && !campus.needsLogin
@@ -195,8 +215,7 @@ fun UnifiedApp(life: MainViewModel, campus: CampusViewModel) {
         if (campus.hasSession) when {
             page == "electric" -> campus.loadElectric()
             page == "recharge" -> campus.loadRechargeRules()
-            (onCardPage || tab == 0 && page.isEmpty()) &&
-                System.currentTimeMillis() - campus.updatedAt > 60000 -> campus.refresh()
+            onCardPage || tab == 0 && page.isEmpty() -> campus.refreshVisibleBalance()
         }
     }
     LaunchedEffect(page) {
@@ -315,7 +334,7 @@ fun UnifiedApp(life: MainViewModel, campus: CampusViewModel) {
                     } else RechargePage(campus) { fen, target ->
                         val card = campus.currentCard
                         if (campus.session.pendingCheckout.isNotBlank()) pending = true
-                        else if (card != null) {
+                        else if (card != null && !card.blocked) {
                             page = rechargeBack; tab = featureBack
                             school.launch(Intent(activity, SchoolActivity::class.java).putExtra("mode", "payment")
                                 .putExtra("account", card.account).putExtra("target", target).putExtra("fen", fen))
@@ -324,19 +343,16 @@ fun UnifiedApp(life: MainViewModel, campus: CampusViewModel) {
                 }
                 onCardPage -> Column(Modifier.fillMaxSize().padding(horizontal = 24.dp)) {
                     PageTitle("校园付款码", back = back, padded = false)
-                    if (!campus.hasSession) SchoolLogin(loginSchool)
-                    else {
-                        SchoolError(campus, loginSchool)
-                        UnifiedCardPage(campus)
-                    }
+                    if (!campus.hasSession || campus.needsLogin) SchoolLogin(loginSchool)
+                    else UnifiedCardPage(campus, openRecharge)
                 }
                 tab == 0 -> {
                     val services: @Composable (() -> Unit) -> Unit = { scan ->
-                        HomeCampusServices(campus, onPayment = openPayment, onScan = scan,
+                        HomeCampusServices(campus, onPayment = openPayment, onRecharge = openRecharge, onScan = scan,
                             onElectric = openElectric, onCodes = openCodes)
                     }
                     if (loggedIn) MainScreen(phone, life, onUseCodes = openCodes,
-                        campusServices = services, onCampusRefresh = campus::refresh, pageInsets = insets)
+                        campusServices = services, onCampusRefresh = { campus.refreshBalance() }, pageInsets = insets)
                     else Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(insets).padding(horizontal = 22.dp)) {
                         HomePageHeader()
                         services(loginLife)
@@ -487,13 +503,6 @@ fun UnifiedApp(life: MainViewModel, campus: CampusViewModel) {
         Text("江苏大学一卡通", fontFamily = FontFamily.Serif, fontSize = 22.sp)
         Text("首次使用，请完成学校认证。", color = AppColors.TextSecondary)
         Button(onClick = login, shape = RoundedCornerShape(12.dp)) { Text("登录学校账号") }
-    }
-}
-
-@Composable private fun SchoolError(vm: CampusViewModel, login: () -> Unit) {
-    vm.error?.let {
-        Column { Text(it, color = MaterialTheme.colorScheme.error, fontSize = 13.sp)
-            TextButton(onClick = if (vm.needsLogin) login else vm::refresh) { Text(if (vm.needsLogin) "更新学校登录" else "重试") } }
     }
 }
 

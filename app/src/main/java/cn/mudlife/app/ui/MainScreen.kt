@@ -147,7 +147,7 @@ fun MainScreen(
                         // Only server-confirmed orders are presented as currently in use.
                         if (viewModel.activeOrders.isNotEmpty()) {
                             item {
-                                Text("使用中的设备", fontWeight = FontWeight.Medium, fontSize = 16.sp,
+                                Text("使用中的设备", fontWeight = FontWeight.SemiBold, fontSize = 17.sp,
                                     color = AppColors.TextPrimary)
                             }
                             viewModel.activeOrders.forEach { order ->
@@ -158,7 +158,7 @@ fun MainScreen(
                         // 常用饮水机（支持一冷一热双直达，一键出水）
                         if (viewModel.recentDevices.isNotEmpty()) {
                             item {
-                                Text("常用饮水机", fontWeight = FontWeight.Medium, fontSize = 16.sp,
+                                Text("常用饮水机", fontWeight = FontWeight.SemiBold, fontSize = 17.sp,
                                     color = AppColors.TextPrimary)
                             }
                             item {

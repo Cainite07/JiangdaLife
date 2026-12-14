@@ -162,7 +162,7 @@ class SchoolActivity : ComponentActivity() {
         else when {
             account.isBlank() || account != session.paymentAccount -> fail("请返回卡包，重新确认付款账户")
             session.pendingCheckout.isNotBlank() && !session.ownsPendingPayment -> fail("无法确认原订单所属校园卡，请先核对学校流水")
-            paymentConfirmed -> { stage = PaymentPolicy.message(PaymentState.PAID); handedToWechat = true }
+            paymentConfirmed -> if (!electric) close() else { stage = PaymentPolicy.message(PaymentState.PAID); handedToWechat = true }
             electric && session.pendingKind == "electric" && session.pendingOrderId.isNotBlank() -> { creationStarted = true; prepareElectric() }
             Navigation.checkout(session.pendingCheckout) -> { creationStarted = true; browser.loadUrl(session.pendingCheckout) }
             session.pendingCheckout.isNotBlank() || creationStarted -> fail("上次充值的状态尚不确定，已停止重复创建订单。请先核对学校充值记录。")
@@ -632,7 +632,11 @@ class SchoolActivity : ComponentActivity() {
                 }
                 if (!active || !record.matches(session)) return@launch
                 stage = PaymentPolicy.message(result)
-                if (result == PaymentState.PAID) { session.clearPending(); paymentConfirmed = true }
+                if (result == PaymentState.PAID) {
+                    session.clearPending()
+                    paymentConfirmed = true
+                    if (!electric) close()
+                }
             } catch (e: kotlinx.coroutines.CancellationException) { throw e }
             catch (_: Exception) { stage = "暂时无法向学校确认支付，原订单已保留，可稍后再次核对" }
             finally { reconciling = false }

@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Bolt
-import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.CreditCard
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.QrCode2
@@ -20,6 +19,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -50,13 +57,14 @@ internal fun HomePageHeader() {
 internal fun HomeCampusServices(
     campus: CampusViewModel,
     onPayment: () -> Unit,
+    onRecharge: () -> Unit,
     onScan: () -> Unit,
     onElectric: () -> Unit,
     onCodes: () -> Unit
 ) {
     val dark = AppColors.isDark
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(20.dp)) {
-        HomeCampusBalance(campus, onPayment)
+        HomeCampusBalance(campus, onPayment, onRecharge)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             ServiceAction("付款码", Icons.Outlined.QrCode2, AppColors.Accent, Modifier.weight(1f), onPayment)
             ServiceAction("扫码出水", Icons.Outlined.QrCodeScanner, AppColors.Cold, Modifier.weight(1f), onScan)
@@ -78,10 +86,10 @@ private fun ServiceAction(title: String, icon: ImageVector, tint: Color, modifie
         verticalArrangement = Arrangement.Center
     ) {
         Box(
-            Modifier.size(44.dp).background(tint.copy(alpha = if (AppColors.isDark) .14f else .13f), RoundedCornerShape(15.dp)),
+            Modifier.size(46.dp).background(tint.copy(alpha = if (AppColors.isDark) .21f else .17f), RoundedCornerShape(15.dp)),
             contentAlignment = Alignment.Center
         ) {
-            Icon(icon, null, Modifier.size(23.dp), tint = tint)
+            Icon(icon, null, Modifier.size(24.dp), tint = tint)
         }
         Spacer(Modifier.height(8.dp))
         Text(title, color = AppColors.TextPrimary, fontSize = 14.sp, lineHeight = 18.sp,
@@ -90,44 +98,89 @@ private fun ServiceAction(title: String, icon: ImageVector, tint: Color, modifie
 }
 
 @Composable
-private fun HomeCampusBalance(campus: CampusViewModel, onClick: () -> Unit) {
+private fun HomeCampusBalance(campus: CampusViewModel, onClick: () -> Unit, recharge: () -> Unit) {
     val context = LocalContext.current
-    val signedIn = campus.hasSession && !campus.needsLogin
-    val balance = if (signedIn) campus.currentCard?.balance(campus.config?.accountType.orEmpty()) else null
-    val value = when {
-        campus.needsLogin -> "学校登录已过期"
-        !campus.hasSession -> "未登录学校账号"
-        balance != null -> "¥ ${Money.yuan(balance)}"
-        campus.busy -> "正在获取余额"
-        else -> "暂未获取余额"
-    }
-    val action = when {
-        campus.needsLogin -> "重新登录"
-        !campus.hasSession -> "去登录"
-        else -> "出示付款码"
-    }
     Surface(
         onClick = { HapticHelper.tick(context); onClick() },
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(20.dp),
-        color = AppColors.ActiveBg
+        color = Color.Transparent
     ) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 18.dp),
-            verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Outlined.CreditCard, null, Modifier.size(16.dp), tint = AppColors.Accent)
-                    Spacer(Modifier.width(7.dp))
-                    Text(if (balance != null && campus.error != null) "校园卡余额 · 上次同步" else "校园卡余额",
-                        color = AppColors.Accent, fontSize = 13.sp)
-                }
-                Spacer(Modifier.height(6.dp))
-                Text(value, color = AppColors.TextPrimary, fontSize = if (balance != null) 30.sp else 17.sp,
-                    fontWeight = FontWeight.Medium)
+        CampusBalanceFace(campus) { ink ->
+            val action = when {
+                campus.needsLogin -> "重新登录"
+                !campus.hasSession -> "去登录"
+                campus.currentCard?.blocked == true -> "暂不可充值"
+                campus.currentCard == null -> if (campus.busy) "读取中" else "重试"
+                else -> "充值"
             }
-            Spacer(Modifier.width(8.dp))
-            Text(action, color = AppColors.Accent, fontSize = 12.sp)
-            Icon(Icons.Outlined.ChevronRight, null, Modifier.size(16.dp), tint = AppColors.Accent)
+            Surface(
+                onClick = {
+                    HapticHelper.tick(context)
+                    when {
+                        !campus.hasSession || campus.needsLogin -> onClick()
+                        campus.currentCard == null -> campus.refresh()
+                        else -> recharge()
+                    }
+                },
+                enabled = campus.needsLogin || !campus.hasSession ||
+                    (campus.currentCard?.blocked == false || campus.currentCard == null && !campus.busy),
+                color = Color.Black.copy(alpha = .14f), shape = RoundedCornerShape(50)
+            ) {
+                Text(action, Modifier.padding(horizontal = 18.dp, vertical = 7.dp),
+                    color = ink, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+            }
         }
     }
+}
+
+@Composable
+internal fun CampusBalanceFace(vm: CampusViewModel, trailing: @Composable (Color) -> Unit) {
+    val signedIn = vm.hasSession && !vm.needsLogin
+    val balance = if (signedIn) vm.currentCard?.balance(vm.config?.accountType.orEmpty()) else null
+    val base = if (AppColors.isDark) AppColors.ActiveBg else AppColors.Accent
+    val ink = if (AppColors.isDark) AppColors.TextPrimary else AppColors.OnAccent
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).drawWithCache {
+        val wash = Brush.horizontalGradient(listOf(base, lerp(base, ink, .09f)))
+        val w = size.width
+        val h = size.height
+        val waves = Path().apply {
+            repeat(7) { i ->
+                val y = h * (.51f + i * .078f)
+                moveTo(w * .36f, h * 1.09f)
+                cubicTo(w * .65f, h * 1.05f, w * .68f, y - h * .42f, w * 1.05f, y + h * .22f)
+            }
+        }
+        val stroke = Stroke(.85.dp.toPx())
+        onDrawBehind {
+            drawRect(wash)
+            drawPath(waves, ink.copy(alpha = .14f), style = stroke)
+        }
+    }.padding(horizontal = 20.dp, vertical = 16.dp)) {
+        Row(Modifier.fillMaxWidth().heightIn(min = 28.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Outlined.CreditCard, null, Modifier.size(18.dp), tint = ink)
+            Spacer(Modifier.width(7.dp))
+            Text(if (balance != null && vm.error != null) "校园卡余额 · 上次同步" else "校园卡余额",
+                Modifier.weight(1f), color = ink, fontSize = 13.sp)
+            trailing(ink)
+        }
+        Spacer(Modifier.height(8.dp))
+        if (balance != null) CampusAmount(balance, ink)
+        else Text(when {
+            vm.needsLogin -> "学校登录已过期"
+            !vm.hasSession -> "未登录学校账号"
+            vm.busy -> "正在获取余额"
+            else -> "暂未获取余额"
+        }, color = ink, fontSize = 18.sp, lineHeight = 32.sp)
+    }
+}
+
+@Composable
+private fun CampusAmount(fen: Long, ink: Color) {
+    val size = 36
+    Text(buildAnnotatedString {
+        withStyle(SpanStyle(fontSize = (size * .62f).sp)) { append("¥ ") }
+        append(Money.yuan(fen))
+    }, color = ink, fontSize = size.sp, lineHeight = (size + 6).sp,
+        fontFamily = FontFamily.Serif, fontWeight = FontWeight.Medium)
 }
