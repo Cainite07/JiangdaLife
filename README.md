@@ -2,7 +2,7 @@
   <img src="assets/jiangda-life-icon-preview.png" width="76" alt="江大生活">
 </p>
 
-<h1 align="center">江大生活 · Jiangda Life</h1>
+<h1 align="center">江大生活 <sub>Jiangda&nbsp;Life</sub></h1>
 
 <p align="center">
   <a href="https://gitee.com/cainite/JiangdaLife/releases"><b>国内下载</b></a> · <a href="https://github.com/Cainite07/JiangdaLife/releases/latest"><b>GitHub 下载</b></a> · <a href="CHANGELOG.md">更新记录</a> · <a href="https://github.com/Cainite07/JiangdaLife/issues">反馈</a>
@@ -10,7 +10,7 @@
 
 **江大生活**是由江苏大学学生开发和维护的第三方 Android 应用，整合了校园一卡通、本科教务、趣智校园和趣智后勤热水的常用服务。
 
-校园卡、饮水机和宿舍电费都在首页。课表按周展开，生活账单按月整理。把「今日课表」和「饮水机」放到手机桌面，还能直接查看下一节课的时间和教室，或控制常用饮水机出水。
+校园卡、饮水机和宿舍电费都在首页。课表按周展开，生活账单按月整理。桌面上的「今日课表」显示下一节课的时间和教室，「饮水机」可以直接控制出水。
 
 ## 校园卡与日常服务
 
