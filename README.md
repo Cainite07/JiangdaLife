@@ -1,95 +1,80 @@
-<p align="center">
-  <img src="assets/jiangda-life-icon-preview.png" width="88" alt="江大生活校园之门图标" />
-</p>
-
-<h1 align="center">江大生活 · Jiangda Life</h1>
-<p align="center"><b>校园日常，放在一起。</b><br>江苏大学一卡通 · 本科教务课表 · 趣智校园 · 趣智后勤热水</p>
-<p align="center">v1.5.9 &nbsp; · &nbsp; Android 8.0+ &nbsp; · &nbsp; Kotlin / Jetpack Compose</p>
+![江大生活 · Jiangda Life，给江苏大学同学的校园应用](assets/promo/overview.jpg)
 
 <p align="center">
-  <a href="https://gitee.com/cainite/JiangdaLife/releases"><b>Gitee 国内下载</b></a> &emsp;
-  <a href="https://github.com/Cainite07/JiangdaLife/releases"><b>GitHub Releases</b></a> &emsp;
-  <a href="CHANGELOG.md">更新记录</a> &emsp;
-  <a href="https://github.com/Cainite07/JiangdaLife/issues">问题反馈</a>
+  <a href="https://gitee.com/cainite/JiangdaLife/releases"><img src="assets/promo/download.svg" width="146" alt="国内下载 · Gitee"></a>&nbsp;<a href="https://github.com/Cainite07/JiangdaLife/releases/latest"><img src="assets/promo/releases.svg" width="146" alt="GitHub Releases"></a>
+</p>
+<p align="center">
+  <a href="CHANGELOG.md">v1.5.9</a> · Android 8.0+ · ARM64 · <a href="https://github.com/Cainite07/JiangdaLife/issues">问题反馈</a>
 </p>
 
-![校园日常，放在一起](assets/promo/overview.png)
+**江大生活**是江苏大学学生维护的第三方 Android 应用。课表、校园卡、饮水机和宿舍电费都在这里。
 
-江大生活是由学生维护的第三方客户端，面向江苏大学学生，可以看课表、出示校园付款码、查生活账单和宿舍电费，也可以扫码出水、查看洗浴和吹风机使用码。
+## 在江大的一天
 
-## 四个页面，各有安排
+<p align="center">
+  <img src="assets/promo/daily.jpg" width="410" alt="桌面上的下一节课和冷、热水出水按钮">
+  <img src="assets/promo/bills.jpg" width="410" alt="月账单里的每日支出和分类占比">
+</p>
 
-<table>
-  <tr>
-    <td width="50%" valign="top">
-      <h3>首页 · 随手使用</h3>
-      <p>点校园卡余额出示付款码，点右侧「充值」直接充值。<br>下方可扫码出水、按校区查缴宿舍电费、查看使用码。</p>
-    </td>
-    <td width="50%" valign="top">
-      <h3>课表 · 查看本周</h3>
-      <p>从本科教务导入课程，或自行添加、修改。<br>桌面「今日课表」显示当天安排，点击可进入应用内的课表。</p>
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" valign="top">
-      <h3>账单 · 理清开销</h3>
-      <p>月报展示每日支出与分类占比。<br>生活小记自动轮换，余额与充值集中在卡片面板。</p>
-    </td>
-    <td width="50%" valign="top">
-      <h3>我的 · 管理服务</h3>
-      <p>账号管理、外观、启动引导与触感反馈。<br>检查更新及项目源码。</p>
-    </td>
-  </tr>
-</table>
+<p align="center"><sub>桌面小组件与月账单 · 图中为演示数据</sub></p>
 
-![日常入口、使用码与账号引导](assets/promo/daily.png)
+**早上看课表**　桌面上就能看到下一节课的时间和教室。下课后自动收起已结束的课程，点开还能看整周。
 
-## 三个账号，按需登录
+**课间接杯水**　扫码添加常用饮水机后，用桌面小组件选冷水或热水，接好了再点一下关水。
 
-- **学校账号** — 校园卡付款码、余额、账单、充值、电费与本科教务课表。教务系统可能要求再次认证。
-- **趣智校园** — 饮水机与吹风机使用码。
-- **趣智后勤热水** — 按洗浴分区查看或设置使用码，以及查看对应消费记录。
+**午饭刷校园卡**　点首页余额出示付款码，右侧可直接充值。也可以设置成打开应用就亮码。
 
-首次安装时会显示可跳过的账号引导，默认最多展示两次。每次升级后会再展示一次。可在「我的 → 偏好设置」手动打开引导，也可在「我的 → 账号管理」按需登录。外观可选跟随系统、浅色或深色。主题色提供苔庭、麦笺、雾屿、晚樱和栗墨，每套都有配对的亮暗外观。
+**回到宿舍**　查缴宿舍电费，或按洗浴分区查看使用码。吹风机的使用码也在这里。
 
-学校服务依赖校方系统与网络；需要微信的支付流程会进入相应环境，返回后核对原订单结果。在线付款码不替代 NFC 校园卡。
+**翻翻月账单**　点柱状图里的一天，看当天的流水。切到「全部月份」再选「饮食」，就能看历月餐费合计。
 
-## 导入与编辑课表
+## 开始使用
 
-打开底栏「课表」，点右上角「更多功能 → 教务同步」，通过学校 WebVPN 进入本科教务。会话失效时按学校页面提示完成登录。应用读取个人课表后会列出待导入课程，核对学期和课程再点「确认导入」。也可以新建空白学期，从头添加课程。导入后的课程可以在本机修改。
+从 [Gitee](https://gitee.com/cainite/JiangdaLife/releases) 或 [GitHub](https://github.com/Cainite07/JiangdaLife/releases/latest) 下载 `.apk` 安装。已安装旧版的同学可以直接覆盖更新，保留登录状态和本地数据。
 
-## 查询考试安排
+首次打开可以跳过引导，随时在「我的 → 账号管理」登录需要的服务。
 
-在「课表 → 更多功能 → 考试信息查询」选择学期，点「添加考试信息」或「更新考试信息」。应用复用本科教务会话，必要时会打开学校验证页，验证完成后自动继续查询。同步结果保存在本机，可以离线查看。
+「我的 → 偏好设置」里还有五套主题色，都支持浅色、深色或跟随系统。
 
-## 生活账单，一目了然
+| 账号 | 可以使用的功能 |
+| --- | --- |
+| 学校账号 | 校园卡、宿舍电费、本科教务课表和考试查询 |
+| 趣智校园 | 饮水机、吹风机使用码 |
+| 趣智后勤热水 | 各分区的洗浴使用码和洗浴记录 |
 
-![校园卡余额与分类账单](assets/promo/bills.png)
+<details>
+<summary><b>怎么导入课表和考试安排？</b></summary>
 
-账单以**学校校园卡流水为基础，补充饮水、吹风机与洗浴的独立设备消费**。设备记录按所选月份查询，排除钱包充值与退款，同订单优先采用学校流水；洗浴记录扣款来源不明或校园卡扣款尚未匹配时标为“待核实”，暂不计入支出。学校账单沿用本机缓存，设备记录按账号加密保存；退出或换号清理内存，下次登录同一账号可恢复。
+在「课表 → 更多功能 → 教务同步」中按学校页面提示登录，核对学期和课程，点「确认导入」。导入后可以在本机编辑，也可以新建空白学期。
 
-月报直接展示每日支出柱状图及分类占比；生活小记在本机按规则生成，每 10 秒切换，不调用 AI 服务。流水不完整或金额未知时不显示误导性汇总。单月右上角的「校园卡」打开余额、选卡与充值面板，全部月份右上角可直达「本月月报」，下方按日期分组，提供全部、饮食、洗澡、吹风、饮水、充值、其他筛选。当天饮水合并为最后一行“饮水 · N笔”，点击展开明细。设备历史在使用账单时静默分批补齐，每完成一个月即加密保存，中断后自动续传；已知更早记录会扩展同步范围。全部月份支持按分类汇总支出。历史仍在同步时，已有合计标注为已同步，金额未知时保留未知状态。
+考试安排在同一菜单的「考试信息查询」里。选好学期，点「添加考试信息」或「更新考试信息」。同步后可以离线查考试时间和考场。
 
-> 宣传图为演示界面，数据全部虚构；付款码与使用码均已隐藏。图片不含真实姓名、手机号、学号、宿舍、设备标识或账号会话。
+</details>
 
-账单页先展示本机缓存。本月账单在上次同步超过 5 分钟时才会在重新进入页面后自动更新。也可随时下拉刷新当前月份。
+<details>
+<summary><b>账单里包括哪些消费？</b></summary>
 
-## 下载与覆盖升级
+以校园卡流水为基础，补充饮水、吹风机和洗浴的独立扣款。同一订单只算一次，优先采用校园卡流水。充值和退款不计入支出。标为「待核实」的洗浴记录会保留明细，暂不计入合计。
 
-国内网络优先使用 [Gitee 发行版](https://gitee.com/cainite/JiangdaLife/releases)，也可从 [GitHub Releases](https://github.com/Cainite07/JiangdaLife/releases) 下载。两端提供相同 APK 与 SHA-256 校验文件；应用启动时自动检查更新，发现新版后会在「我的 → 检查更新」显示绿点。
+账单先显示本机已有记录，再在后台补齐历史。同步期间，合计只包含已经同步的部分。下拉可以刷新当前月份，点「饮水」汇总行可以展开每笔记录。
 
-正常覆盖更新会保留登录信息和本地数据。
+</details>
 
-## 开发与反馈
+## 参与项目
 
-Kotlin 2.0.21 · Compose / Material 3 · Retrofit / OkHttp · CameraX / ML Kit。构建和运行课表测试使用 Android SDK 36、JDK 21。
+遇到问题或有想法，欢迎[提个 Issue](https://github.com/Cainite07/JiangdaLife/issues)。反馈故障时请带上应用版本、Android 版本和复现步骤，截图前记得遮住个人信息、付款码和使用码。
+
+<details>
+<summary><b>本地构建</b> · Kotlin / Jetpack Compose</summary>
+
+准备 JDK 21 和 Android SDK 36，在项目根目录运行测试并构建调试版。
 
 ```bash
 ./gradlew testDebugUnitTest assembleDebug
 ```
 
-正式版支持 ARM64（arm64-v8a）设备，内置离线扫码模型。
+界面采用 Material 3，网络请求使用 Retrofit 和 OkHttp，扫码使用 CameraX 和内置的 ML Kit 离线模型。签名、打包与发布步骤见[发布指南](docs/RELEASING.md)。
 
-构建与发行流程见 [发布指南](docs/RELEASING.md)。
+</details>
 
-反馈请附版本、系统、操作步骤和错误提示，截图中遮盖个人信息与使用码。本项目采用 [MIT License](LICENSE)。
+[MIT License](LICENSE)
