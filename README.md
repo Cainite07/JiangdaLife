@@ -2,9 +2,9 @@
   <img src="assets/jiangda-life-icon-preview.png" width="88" alt="江大生活校园之门图标" />
 </p>
 
-<h1 align="center">江大生活 · Jiangda&nbsp;Life</h1>
+<h1 align="center">江大生活&thinsp;·&thinsp;Jiangda&nbsp;Life</h1>
 <p align="center"><b>校园日常，放在一起。</b><br>江苏大学一卡通 · 本科教务 · 饮水与洗浴</p>
-<p align="center">v1.5.9 · Android 8.0+ · Kotlin / Jetpack&nbsp;Compose</p>
+<p align="center">v1.5.9 · Android 8.0+ · Kotlin / Compose</p>
 
 <p align="center">
   <a href="https://gitee.com/cainite/JiangdaLife/releases"><b>国内下载</b></a> &nbsp;
@@ -22,21 +22,21 @@
 <table>
   <tr>
     <td width="50%" valign="top">
-      <h3>首页 · 日常服务</h3>
+      <h3>首页 · 服务</h3>
       <p>出示付款码、给校园卡充值，常用的饮水机就在手边。宿舍电费和使用码也从这里打开。</p>
     </td>
     <td width="50%" valign="top">
-      <h3>课表 · 本周安排</h3>
+      <h3>课表 · 本周</h3>
       <p>从本科教务导入课程，按周查看上课时间和教室。临时调课可以自己改，考试安排也能离线查。</p>
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <h3>账单 · 每月开销</h3>
+      <h3>账单 · 月报</h3>
       <p>按天看支出，按分类查流水。「生活小记」还会告诉你这个月最常去哪家食堂。</p>
     </td>
     <td width="50%" valign="top">
-      <h3>我的 · 账号与外观</h3>
+      <h3>我的 · 设置</h3>
       <p>按需登录各项服务，选择主题色和明暗模式，调整触感反馈，检查版本更新。</p>
     </td>
   </tr>
