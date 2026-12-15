@@ -1,30 +1,56 @@
 <p align="center">
-  <img src="assets/jiangda-life-icon-preview.png" width="76" alt="江大生活">
+  <img src="assets/jiangda-life-icon-preview.png" width="88" alt="江大生活校园之门图标" />
 </p>
 
-<h1 align="center">江大生活 <sub>Jiangda&nbsp;Life</sub></h1>
+<h1 align="center">江大生活 · Jiangda&nbsp;Life</h1>
+<p align="center"><b>校园日常，放在一起。</b><br>江苏大学一卡通 · 本科教务 · 饮水与洗浴</p>
+<p align="center">v1.5.9 · Android 8.0+ · Kotlin / Jetpack&nbsp;Compose</p>
 
 <p align="center">
-  <a href="https://gitee.com/cainite/JiangdaLife/releases"><b>国内下载</b></a> · <a href="https://github.com/Cainite07/JiangdaLife/releases/latest"><b>GitHub 下载</b></a> · <a href="CHANGELOG.md">更新记录</a> · <a href="https://github.com/Cainite07/JiangdaLife/issues">反馈</a>
+  <a href="https://gitee.com/cainite/JiangdaLife/releases"><b>国内下载</b></a> &nbsp;
+  <a href="https://github.com/Cainite07/JiangdaLife/releases/latest"><b>GitHub 下载</b></a> &nbsp;
+  <a href="CHANGELOG.md">更新记录</a> &nbsp;
+  <a href="https://github.com/Cainite07/JiangdaLife/issues">问题反馈</a>
 </p>
 
-**江大生活**是由江苏大学学生开发和维护的第三方 Android 应用，整合了校园一卡通、本科教务、趣智校园和趣智后勤热水的常用服务。
+![校园日常，放在一起。江大生活首页与周课表](assets/promo/overview.png)
 
-校园卡、饮水机和宿舍电费都在首页。课表按周展开，生活账单按月整理。桌面上的「今日课表」显示下一节课的时间和教室，「饮水机」可以直接控制出水。
+江大生活是由江苏大学学生开发和维护的第三方 Android 应用。在手机桌面查看下一节课的时间和教室，到食堂点开校园卡付款，回到宿舍一键接水。每月的餐费和洗浴开销，也都记在同一份账单里。
+
+## 四个页面，各有安排
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>首页 · 日常服务</h3>
+      <p>出示付款码、给校园卡充值，常用的饮水机就在手边。宿舍电费和使用码也从这里打开。</p>
+    </td>
+    <td width="50%" valign="top">
+      <h3>课表 · 本周安排</h3>
+      <p>从本科教务导入课程，按周查看上课时间和教室。临时调课可以自己改，考试安排也能离线查。</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>账单 · 每月开销</h3>
+      <p>按天看支出，按分类查流水。「生活小记」还会告诉你这个月最常去哪家食堂。</p>
+    </td>
+    <td width="50%" valign="top">
+      <h3>我的 · 账号与外观</h3>
+      <p>按需登录各项服务，选择主题色和明暗模式，调整触感反馈，检查版本更新。</p>
+    </td>
+  </tr>
+</table>
+
+![首页常用饮水机、洗浴与吹风机使用码、账号与偏好设置](assets/promo/daily.png)
 
 ## 校园卡与日常服务
 
-<img align="right" width="43%" src="assets/promo/home.png" alt="首页与校园卡快捷入口">
-
 ### 校园卡
 
-点首页余额即可出示付款码，右侧「充值」直达充值页。付款码下方显示当前余额，下拉可同时刷新两者。
+点首页的余额卡片即可出示付款码。下拉可以同时刷新付款码和余额。经常在食堂用餐的话，可以开启「启动时打开付款码」和「出示时提亮并保持亮屏」。
 
-付款码页面支持「启动时打开付款码」和「出示时提亮并保持亮屏」。
-
-通过微信支付完成充值后，应用会核对原订单。学校确认到账后，自动返回首页并更新余额。
-
-<br clear="right">
+卡片右侧的「充值」直接进入充值页。通过微信支付完成充值后，应用会核对原订单。学校确认到账后，自动返回首页并更新余额。
 
 ### 饮水、用电与洗浴
 
@@ -34,21 +60,17 @@
 
 ## 课表与考试
 
-<img align="right" width="43%" src="assets/promo/course.png" alt="课表的更多功能菜单">
-
 周课表支持切换学期和教学周，点「本周」即可回到当前安排。右上角的「更多功能」里可以同步教务课表、查询考试信息，也可以调整课表外观和上下课时间。
 
-桌面上的「今日课表」会自动收起已结束的课程。缩小组件看下一节课，展开查看当天的课程列表，点开即可回到完整周课表。
-
-<br clear="right">
+桌面上的「今日课表」会自动收起已结束的课程。小尺寸只显示下一节课，展开后可以查看当天余下的安排。轻点小组件，就能回到完整周课表。
 
 **导入与编辑课程**　选择「教务同步」，通过学校 WebVPN 登录本科教务。核对学期和待导入课程后，点「确认导入」。导入后的课程可以在本机修改，也可以点右上角的「＋」补充课程，或新建空白学期自行排课。
 
 **查询考试安排**　在「考试信息查询」里选择学期，点「添加考试信息」或「更新考试信息」。应用会沿用当前的教务登录状态，如需重新验证，完成后会继续查询。考试时间、考场和座位同步后可离线查看。
 
-## 生活账单
+## 生活账单，一目了然
 
-<img align="right" width="43%" src="assets/promo/month.png" alt="九月账单的每日支出和分类占比">
+![九月账单的每日支出、分类占比与生活小记](assets/promo/bills.png)
 
 ### 月度概览
 
@@ -57,8 +79,6 @@
 ### 生活小记
 
 这个月最常去哪家食堂？平均每笔餐费是多少？「生活小记」会根据当月流水，在本机整理出这些日常细节。
-
-<br clear="right">
 
 ### 分类与流水
 
@@ -76,23 +96,19 @@
 
 ## 账号与外观
 
-<img align="right" width="43%" src="assets/promo/profile.png" alt="账号管理与偏好设置">
-
 ### 按需登录
 
 首次启动时，可以只登录需要的服务，也可以选择「稍后登录」。在「我的 → 账号管理」中可以补充账号、查看登录状态或重新验证。
-
-### 偏好设置
-
-苔庭、麦笺、雾屿、晚樱、栗墨五套主题色各有浅色和深色两种外观，也可以跟随系统切换。启动引导和触感反馈可以单独开关。
-
-<br clear="right">
 
 | 账号 | 对应服务 |
 | --- | --- |
 | 学校账号 | 校园卡（付款码、余额、充值、账单）、宿舍电费、本科教务课表与考试查询 |
 | 趣智校园 | 饮水机、吹风机使用码和相应的消费记录 |
 | 趣智后勤热水 | 各分区的洗浴使用码和洗浴记录 |
+
+### 偏好设置
+
+苔庭、麦笺、雾屿、晚樱、栗墨五套主题色都有浅色和深色两种外观，也可以跟随系统切换。启动引导和触感反馈可以单独开关。
 
 ## 下载与更新
 
