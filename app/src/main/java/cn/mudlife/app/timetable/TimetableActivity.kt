@@ -19,7 +19,7 @@ class TimetableActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // Launchers can retain the previous widget PendingIntent across an upgrade.
+        // Forward before creating any standalone UI. MainActivity keeps its navigation and live sessions.
         if (intent.action == TodayTimetableWidget.OPEN_TODAY) {
             startActivity(Intent(this, MainActivity::class.java).setAction(TodayTimetableWidget.OPEN_TODAY)
                 .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP))

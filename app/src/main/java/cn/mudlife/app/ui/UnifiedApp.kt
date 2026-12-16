@@ -62,7 +62,7 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 
 @Composable
-fun UnifiedApp(life: MainViewModel, campus: CampusViewModel, openTimetable: Boolean, timetableOpened: () -> Unit) {
+fun UnifiedApp(life: MainViewModel, campus: CampusViewModel, timetableRequest: Int) {
     val activity = LocalContext.current as ComponentActivity
     val timetableFeature = activity.application as TimetableFeature
     val timetableOwner = remember(campus.hasSession, campus.selected, campus.currentCard?.number, campus.updatedAt) {
@@ -81,7 +81,8 @@ fun UnifiedApp(life: MainViewModel, campus: CampusViewModel, openTimetable: Bool
             phone = ""
         }
     }
-    var tab by rememberSaveable { mutableIntStateOf(0) }
+    // Each widget tap selects the route before the first frame, including onNewIntent.
+    var tab by rememberSaveable(timetableRequest) { mutableIntStateOf(if (timetableRequest > 0) 1 else 0) }
     val guide = remember { PrefsHelper.accountGuide }
     val hasAccount = loggedIn || life.logistics.isQzhqLoggedIn || campus.hasSession
     var guideEnabled by remember { mutableStateOf(guide.enabled) }
@@ -94,7 +95,8 @@ fun UnifiedApp(life: MainViewModel, campus: CampusViewModel, openTimetable: Bool
     var guideRun by rememberSaveable { mutableStateOf<AccountGuideRun?>(null) }
     var guideChecked by rememberSaveable { mutableStateOf(false) }
     var showGuideLocation by rememberSaveable { mutableStateOf(false) }
-    var page by rememberSaveable { mutableStateOf(when {
+    var page by rememberSaveable(timetableRequest) { mutableStateOf(when {
+        timetableRequest > 0 -> ""
         replayGuide || guide.shouldShow(hasAccount, BuildConfig.VERSION_CODE, installedUpdate) -> "setup"
         campus.startupCode -> "card"
         else -> ""
@@ -103,20 +105,13 @@ fun UnifiedApp(life: MainViewModel, campus: CampusViewModel, openTimetable: Bool
     LaunchedEffect(Unit) {
         life.updates.checkUpdateOnStartup()
         if (replayGuide) activity.intent.removeExtra("preview_account_guide")
-        if (!guideChecked || replayGuide) {
+        if (timetableRequest == 0 && (!guideChecked || replayGuide)) {
             guideChecked = true
             val started = guide.start(hasAccount, BuildConfig.VERSION_CODE, installedUpdate)
             guideRun = if (replayGuide) AccountGuideRun.MANUAL else started
             guideEnabled = guide.enabled
             if (guideRun != null) page = "setup"
             else if (page == "setup") page = ""
-        }
-    }
-    LaunchedEffect(openTimetable) {
-        if (openTimetable) {
-            tab = 1
-            page = ""
-            timetableOpened()
         }
     }
     LaunchedEffect(campus.returnHomeAfterRecharge) {
@@ -191,7 +186,11 @@ fun UnifiedApp(life: MainViewModel, campus: CampusViewModel, openTimetable: Bool
         onDispose { lifecycle.removeObserver(observer); campus.pause() }
     }
     LaunchedEffect(loggedIn, phone) {
-        if (loggedIn) life.initManagers()
+        if (loggedIn) {
+            life.initManagers()
+            life.deviceBills.attach(activity)
+            life.deviceBills.preload()
+        }
         DrinkingWaterWidget.refresh(activity)
     }
     LaunchedEffect(life.isStartingShower, life.isStopping, life.activeOrders.toList(), life.unverifiedOrders.toList()) {

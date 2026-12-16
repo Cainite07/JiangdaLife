@@ -49,7 +49,8 @@
 
         <activity android:name="cn.mudlife.campuscard.SchoolActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
 
-        <activity android:name=".timetable.TimetableActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
+        <activity android:name=".timetable.TimetableActivity" android:exported="false" android:windowSoftInputMode="adjustResize"
+            android:theme="@style/Theme.MudLife.Launch" android:relinquishTaskIdentity="true" />
         <activity android:name=".timetable.TimetableImportActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
         <service android:name=".widget.WaterWidgetControlService" android:exported="false"
             android:foregroundServiceType="shortService" />
@@ -66,6 +67,8 @@
             </intent-filter>
             <meta-data android:name="android.appwidget.provider" android:resource="@xml/drinking_water_widget" />
         </receiver>
+        <service android:name=".timetable.TimetableRowsService" android:exported="false"
+            android:permission="android.permission.BIND_REMOTEVIEWS" />
         <receiver android:name=".timetable.TodayTimetableWidget" android:exported="false" android:label="@string/timetable_widget_name">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />

@@ -11,8 +11,11 @@ import android.content.res.ColorStateList
 import android.os.Build
 import android.os.Bundle
 import android.util.SizeF
+import android.util.TypedValue
 import android.view.View
+import android.view.ViewGroup
 import android.widget.RemoteViews
+import android.widget.RemoteViewsService
 import androidx.compose.ui.graphics.toArgb
 import cn.mudlife.app.ui.theme.AppColorSet
 import cn.mudlife.app.ui.theme.ThemeMode
@@ -30,6 +33,10 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.concurrent.Executors
 
+internal enum class LessonState(val label: String) {
+    CURRENT("上课中"), UPCOMING("下一节"), UNKNOWN("待确认"), ENDED("已结束")
+}
+
 internal data class AgendaItem(
     val name: String,
     val periods: String,
@@ -38,19 +45,26 @@ internal data class AgendaItem(
     val start: LocalTime? = null,
     val end: LocalTime? = null
 ) {
+    fun state(now: LocalTime): LessonState = when {
+        end != null && now >= end -> LessonState.ENDED
+        start != null && now < start -> LessonState.UPCOMING
+        start != null && end != null -> LessonState.CURRENT
+        else -> LessonState.UNKNOWN
+    }
+
     val timeLabel: String get() = start?.format(DateTimeFormatter.ofPattern("HH:mm")) ?: periods
 }
 
 internal data class TodayAgenda(val date: String, val message: String, val items: List<AgendaItem> = emptyList()) {
-    fun currentOrNext(now: LocalTime): AgendaItem? =
-        items.firstOrNull { it.start != null && it.end != null && now >= it.start && now < it.end }
-            ?: items.filter { it.start != null && it.start >= now }.minByOrNull { it.start!! }
-            ?: items.firstOrNull { it.start == null || it.end == null }
+    fun remaining(now: LocalTime): List<AgendaItem> = items
+        .filterNot { it.state(now) == LessonState.ENDED }
+        .sortedWith(compareBy({ it.state(now) }, { it.start }))
 
-    fun remaining(now: LocalTime): TodayAgenda {
-        val visible = items.filter { it.end == null || it.end > now }
-        return if (items.isNotEmpty() && visible.isEmpty()) copy(message = "今日课程已结束", items = visible)
-            else copy(items = visible)
+    fun nextUpdate(now: ZonedDateTime): ZonedDateTime {
+        val next = items.asSequence().flatMap { sequenceOf(it.start, it.end) }
+            .filterNotNull().filter { it > now.toLocalTime() }.minOrNull()
+        return next?.let { now.toLocalDate().atTime(it).atZone(now.zone) }
+            ?: now.toLocalDate().plusDays(1).atStartOfDay(now.zone)
     }
 
     companion object {
@@ -98,86 +112,45 @@ internal data class TodayAgenda(val date: String, val message: String, val items
                     AgendaItem(course.name, periods, listOfNotNull(time, course.place.takeIf(String::isNotBlank))
                         .joinToString(" · "), course.place, start, end)
                 }
-            val message = if (items.isEmpty() && dayCourses.any { TeachingWeeks.parse(it.weeks) == null })
-                "有课程周次待确认，请打开课表" else "今天没有安排课程"
+            val message = if (dayCourses.any { TeachingWeeks.parse(it.weeks) == null })
+                "有课程周次待确认，请打开课表" else ""
             return TodayAgenda(header, message, items)
         }
     }
 }
 
-private fun itemView(context: Context, item: AgendaItem, open: PendingIntent, light: AppColorSet, dark: AppColorSet) =
+private enum class RowStyle(val layout: Int) {
+    DETAIL(R.layout.today_timetable_row), NARROW(R.layout.today_timetable_narrow),
+    WIDE(R.layout.today_timetable_wide), COMPACT(R.layout.today_timetable_compact), FOCUS(R.layout.today_timetable_focus)
+}
+
+private fun itemView(context: Context, item: AgendaItem, status: String, light: AppColorSet, dark: AppColorSet) =
     RemoteViews(context.packageName, R.layout.today_timetable_row).apply {
-    setTextViewText(R.id.tt_widget_course, item.name)
-    setTextViewText(R.id.tt_widget_room, item.room)
-    setViewVisibility(R.id.tt_widget_room, if (item.room.isBlank()) View.GONE else View.VISIBLE)
-    val time = when {
-        item.start != null && item.end != null -> "${item.timeLabel}–${item.end.format(java.time.format.DateTimeFormatter.ofPattern("HH:mm"))}"
-        item.start != null -> item.timeLabel
-        item.end != null -> item.end.format(java.time.format.DateTimeFormatter.ofPattern("HH:mm")) + " 下课"
-        else -> item.periods
-    }
-    setTextViewText(R.id.tt_widget_time, time)
-    setOnClickPendingIntent(R.id.tt_widget_row, open)
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-        setColorInt(R.id.tt_widget_course, "setTextColor", light.TextPrimary.toArgb(), dark.TextPrimary.toArgb())
-        setColorInt(R.id.tt_widget_room, "setTextColor", light.TextSecondary.toArgb(), dark.TextSecondary.toArgb())
-        setColorInt(R.id.tt_widget_time, "setTextColor", light.Accent.toArgb(), dark.Accent.toArgb())
-    }
-}
-
-internal data class AgendaCardSize(val minHeightDp: Float, val visibleRows: Int, val remainingRows: Int)
-
-internal fun agendaCardSizes(total: Int, fixedHeightPx: Int, rowHeightPx: Int, density: Float): List<AgendaCardSize> {
-    // Android accepts up to 16 responsive layouts. Reserve one for a header-only card.
-    return (0..minOf(total, 15)).map { count ->
-        val height = if (count == 0) 1f else (fixedHeightPx + count * rowHeightPx) / density + 1f
-        AgendaCardSize(height, count, total - count)
-    }
-}
-
-private fun agendaCard(context: Context, agenda: TodayAgenda, size: AgendaCardSize, open: PendingIntent,
-                       light: AppColorSet, dark: AppColorSet) =
-    RemoteViews(context.packageName, R.layout.today_timetable_widget).apply {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            setColorStateList(R.id.tt_widget_root, "setBackgroundTintList", ColorStateList.valueOf(light.Card.toArgb()),
-                ColorStateList.valueOf(dark.Card.toArgb()))
-            setColorStateList(R.id.tt_widget_more, "setBackgroundTintList", ColorStateList.valueOf(light.ActiveBg.toArgb()),
-                ColorStateList.valueOf(dark.ActiveBg.toArgb()))
-            setColorInt(R.id.tt_widget_more, "setTextColor", light.Accent.toArgb(), dark.Accent.toArgb())
-            setColorInt(R.id.tt_widget_date, "setTextColor", light.TextSecondary.toArgb(), dark.TextSecondary.toArgb())
-            setColorInt(R.id.tt_widget_empty, "setTextColor", light.TextSecondary.toArgb(), dark.TextSecondary.toArgb())
+        setTextViewText(R.id.tt_widget_course, item.name)
+        setTextViewText(R.id.tt_widget_room, item.room)
+        setViewVisibility(R.id.tt_widget_room, if (item.room.isBlank()) View.GONE else View.VISIBLE)
+        val time = when {
+            item.start != null && item.end != null -> "${item.timeLabel}–${item.end.format(java.time.format.DateTimeFormatter.ofPattern("HH:mm"))}"
+            item.start != null -> item.timeLabel
+            item.end != null -> item.end.format(java.time.format.DateTimeFormatter.ofPattern("HH:mm")) + " 下课"
+            else -> item.periods
         }
-        setTextViewText(R.id.tt_widget_date, agenda.date.substringBefore(" · "))
-        setTextViewText(R.id.tt_widget_empty, agenda.message)
-        setViewVisibility(R.id.tt_widget_empty, if (agenda.items.isEmpty()) View.VISIBLE else View.GONE)
-        setTextViewText(R.id.tt_widget_more, context.getString(R.string.timetable_widget_more, size.remainingRows))
-        setViewVisibility(R.id.tt_widget_more, if (size.remainingRows > 0) View.VISIBLE else View.GONE)
-        removeAllViews(R.id.tt_widget_rows)
-        for (index in 0 until size.visibleRows) addView(R.id.tt_widget_rows, itemView(context, agenda.items[index], open, light, dark))
-        setOnClickPendingIntent(R.id.tt_widget_root, open)
-        setOnClickPendingIntent(R.id.tt_widget_header, open)
-        setOnClickPendingIntent(R.id.tt_widget_empty, open)
+        setTextViewText(R.id.tt_widget_time, "$time · $status")
+        setOnClickFillInIntent(R.id.tt_widget_row, Intent())
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            setColorInt(R.id.tt_widget_course, "setTextColor", light.TextPrimary.toArgb(), dark.TextPrimary.toArgb())
+            setColorInt(R.id.tt_widget_room, "setTextColor", light.TextSecondary.toArgb(), dark.TextSecondary.toArgb())
+            setColorInt(R.id.tt_widget_time, "setTextColor", light.Accent.toArgb(), dark.Accent.toArgb())
+        }
     }
 
 private fun compactAgendaCard(
-    context: Context, agenda: TodayAgenda, now: LocalTime, narrow: Boolean, short: Boolean,
-    open: PendingIntent, light: AppColorSet, dark: AppColorSet
-): RemoteViews = RemoteViews(context.packageName,
-    when {
-        narrow && !short -> R.layout.today_timetable_narrow
-        short && !narrow -> R.layout.today_timetable_wide
-        short -> R.layout.today_timetable_compact
-        else -> R.layout.today_timetable_focus
-    }
-).apply {
-    val item = agenda.currentOrNext(now)
-    val inProgress = item?.let { it.start != null && it.end != null && now >= it.start && now < it.end } == true
-    val status = when {
-        inProgress -> "上课中"
-        item?.start?.let { it >= now } == true -> "下一节"
-        else -> "今日课程"
-    }
-    val title = item?.name ?: if (agenda.items.isEmpty()) agenda.message else "今日课程已结束"
+    context: Context, item: AgendaItem?, message: String, status: String, style: RowStyle,
+    open: PendingIntent?, light: AppColorSet, dark: AppColorSet
+): RemoteViews = RemoteViews(context.packageName, style.layout).apply {
+    val narrow = style == RowStyle.NARROW || style == RowStyle.COMPACT
+    val short = style == RowStyle.WIDE || style == RowStyle.COMPACT
+    val title = item?.name ?: message
     val caption = when {
         item == null -> "今日课表"
         narrow && !short -> status
@@ -200,13 +173,14 @@ private fun compactAgendaCard(
             ending != null -> "$ending 下课"
             else -> item.periods
         }
-        setTextViewText(R.id.tt_widget_time, times)
+        setTextViewText(R.id.tt_widget_time, if (wide && item != null) "$times · $status" else times)
         setViewVisibility(R.id.tt_widget_time, if (item == null) View.GONE else View.VISIBLE)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             setColorInt(R.id.tt_widget_time, "setTextColor", light.Accent.toArgb(), dark.Accent.toArgb())
         }
     }
-    setOnClickPendingIntent(R.id.tt_widget_root, open)
+    if (open == null) setOnClickFillInIntent(R.id.tt_widget_root, Intent())
+    else setOnClickPendingIntent(R.id.tt_widget_root, open)
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
         setColorStateList(R.id.tt_widget_root, "setBackgroundTintList", ColorStateList.valueOf(light.Card.toArgb()),
             ColorStateList.valueOf(dark.Card.toArgb()))
@@ -216,27 +190,129 @@ private fun compactAgendaCard(
     }
 }
 
-private fun sizedAgendaCard(
-    context: Context, agenda: TodayAgenda, now: LocalTime, open: PendingIntent, options: Bundle
-): RemoteViews {
-    val resources = context.resources
-    val fixedHeight = 2 * resources.getDimensionPixelSize(R.dimen.tt_widget_vertical_padding) +
-        resources.getDimensionPixelSize(R.dimen.tt_widget_header_height)
-    val rowHeight = resources.getDimensionPixelSize(R.dimen.tt_widget_row_height)
-    val sizes = agendaCardSizes(agenda.items.size, fixedHeight, rowHeight, resources.displayMetrics.density)
-    val appearance = PrefsHelper.appearance(context)
+private class AgendaRows(val context: Context, val agenda: TodayAgenda, val now: LocalTime) {
+    val items = agenda.remaining(now)
+    private val appearance = PrefsHelper.appearance(context)
     val light = appearance.palette.colors(appearance.mode == ThemeMode.DARK)
     val dark = appearance.palette.colors(appearance.mode != ThemeMode.LIGHT)
-    fun card(width: Float, height: Float): RemoteViews {
-        val narrow = width < WIDGET_NARROW_WIDTH_DP || height < WIDGET_MIN_DETAIL_HEIGHT_DP
-        val short = height < WIDGET_SHORT_HEIGHT_DP
-        val size = sizes.lastOrNull { it.minHeightDp <= height - 8f } ?: sizes.first()
-        if (narrow || short || (size.visibleRows == 0 && agenda.items.isNotEmpty())) {
-            return compactAgendaCard(context, agenda, now, narrow, short, open, light, dark)
-        }
-        return agendaCard(context, agenda, size, open, light, dark)
+
+    fun row(style: RowStyle, index: Int): RemoteViews {
+        val item = items[index]
+        val state = item.state(now)
+        val status = if (index > 0 && state == LessonState.UPCOMING) "稍后" else state.label
+        if (style == RowStyle.DETAIL) return itemView(context, item, status, light, dark)
+        return compactAgendaCard(context, item, "", status, style, null, light, dark)
     }
-    return responsiveWidgetViews(options, SizeF(150f, 180f), ::card)
+
+    private fun freeDay(style: RowStyle, open: PendingIntent) =
+        RemoteViews(context.packageName, R.layout.today_timetable_free).apply {
+            setOnClickPendingIntent(R.id.tt_widget_root, open)
+            setTextViewText(R.id.tt_widget_date, agenda.date.substringBefore(" · "))
+            setTextViewText(R.id.tt_widget_week, agenda.date.substringAfter(" · ", ""))
+            if (style != RowStyle.DETAIL) {
+                setViewVisibility(R.id.tt_widget_header, View.GONE)
+                setViewPadding(R.id.tt_widget_root, 0, 0, 0, 0)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                setColorStateList(R.id.tt_widget_root, "setBackgroundTintList", ColorStateList.valueOf(light.Card.toArgb()),
+                    ColorStateList.valueOf(dark.Card.toArgb()))
+                setColorInt(R.id.tt_widget_week, "setTextColor", light.TextPrimary.toArgb(), dark.TextPrimary.toArgb())
+                setColorInt(R.id.tt_widget_date, "setTextColor", light.TextSecondary.toArgb(), dark.TextSecondary.toArgb())
+                setColorInt(R.id.tt_widget_empty, "setTextColor", light.TextSecondary.toArgb(), dark.TextSecondary.toArgb())
+            }
+        }
+
+    @Suppress("DEPRECATION")
+    private fun card(style: RowStyle, open: PendingIntent, availablePx: Int, rowPx: Int): RemoteViews {
+        val compact = style != RowStyle.DETAIL
+        val first = items.firstOrNull()
+        if (first == null && agenda.message.isEmpty()) return freeDay(style, open)
+        if (compact && items.size <= 1) {
+            return compactAgendaCard(context, first, agenda.message, first?.state(now)?.label.orEmpty(), style, open, light, dark)
+        }
+        return RemoteViews(context.packageName, R.layout.today_timetable_widget).apply {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                setColorStateList(R.id.tt_widget_root, "setBackgroundTintList", ColorStateList.valueOf(light.Card.toArgb()),
+                    ColorStateList.valueOf(dark.Card.toArgb()))
+                setColorStateList(R.id.tt_widget_status, "setBackgroundTintList", ColorStateList.valueOf(light.ActiveBg.toArgb()),
+                    ColorStateList.valueOf(dark.ActiveBg.toArgb()))
+                setColorInt(R.id.tt_widget_status, "setTextColor", light.Accent.toArgb(), dark.Accent.toArgb())
+                setColorInt(R.id.tt_widget_date, "setTextColor", light.TextSecondary.toArgb(), dark.TextSecondary.toArgb())
+                setColorInt(R.id.tt_widget_empty, "setTextColor", light.TextSecondary.toArgb(), dark.TextSecondary.toArgb())
+            }
+            val res = context.resources
+            val x = if (compact) 0 else res.getDimensionPixelSize(R.dimen.tt_widget_horizontal_padding)
+            var y = if (compact) 0 else res.getDimensionPixelSize(R.dimen.tt_widget_vertical_padding)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                // Keep both ends aligned to whole courses. Reset the height when a host reuses the view.
+                val listPx = if (!compact && items.size * rowPx > availablePx) {
+                    y += (availablePx % rowPx) / 2
+                    availablePx / rowPx * rowPx
+                } else ViewGroup.LayoutParams.WRAP_CONTENT
+                setViewLayoutHeight(R.id.tt_widget_rows, listPx.toFloat(), TypedValue.COMPLEX_UNIT_PX)
+            }
+            setViewPadding(R.id.tt_widget_root, x, y, x, y)
+            setViewVisibility(R.id.tt_widget_header, if (compact) View.GONE else View.VISIBLE)
+            setTextViewText(R.id.tt_widget_date, agenda.date.substringBefore(" · "))
+            setTextViewText(R.id.tt_widget_empty, agenda.message)
+            setViewVisibility(R.id.tt_widget_empty, if (first == null) View.VISIBLE else View.GONE)
+            setTextViewText(R.id.tt_widget_status, "余${items.size}门")
+            setViewVisibility(R.id.tt_widget_status, if (first == null) View.GONE else View.VISIBLE)
+            setViewVisibility(R.id.tt_widget_rows, if (first == null) View.GONE else View.VISIBLE)
+            setOnClickPendingIntent(R.id.tt_widget_root, open)
+            if (first != null) {
+                setPendingIntentTemplate(R.id.tt_widget_rows, open)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    val collection = RemoteViews.RemoteCollectionItems.Builder()
+                    items.indices.forEach { collection.addItem(it.toLong(), row(style, it)) }
+                    setRemoteAdapter(R.id.tt_widget_rows, collection.build())
+                } else {
+                    setRemoteAdapter(R.id.tt_widget_rows, Intent(context, TimetableRowsService::class.java).setAction(style.name))
+                }
+                setScrollPosition(R.id.tt_widget_rows, 0)
+            }
+        }
+    }
+
+    fun sizedCard(open: PendingIntent, options: Bundle): RemoteViews {
+        val res = context.resources
+        val fixedPx = 2 * res.getDimensionPixelSize(R.dimen.tt_widget_vertical_padding) +
+            res.getDimensionPixelSize(R.dimen.tt_widget_header_height)
+        val rowPx = res.getDimensionPixelSize(R.dimen.tt_widget_row_height)
+        return responsiveWidgetViews(options, SizeF(150f, 180f)) { width, height ->
+            val narrow = width < WIDGET_NARROW_WIDTH_DP || height < WIDGET_MIN_DETAIL_HEIGHT_DP
+            val short = height < WIDGET_SHORT_HEIGHT_DP
+            val availablePx = (height * res.displayMetrics.density).toInt() - fixedPx
+            val style = when {
+                narrow && !short -> RowStyle.NARROW
+                short && !narrow -> RowStyle.WIDE
+                short -> RowStyle.COMPACT
+                availablePx < rowPx -> RowStyle.FOCUS
+                else -> RowStyle.DETAIL
+            }
+            card(style, open, availablePx, rowPx)
+        }
+    }
+}
+
+// Android 8–11 launchers fetch list items through a service instead of RemoteCollectionItems.
+class TimetableRowsService : RemoteViewsService() {
+    override fun onGetViewFactory(intent: Intent): RemoteViewsFactory = object : RemoteViewsFactory {
+        private val style = RowStyle.valueOf(requireNotNull(intent.action))
+        private var rows: AgendaRows? = null
+        override fun onCreate() = Unit
+        override fun onDataSetChanged() {
+            val now = ZonedDateTime.now(campusZone)
+            rows = AgendaRows(applicationContext, TodayAgenda.read(applicationContext, now.toLocalDate()), now.toLocalTime())
+        }
+        override fun onDestroy() { rows = null }
+        override fun getCount() = rows?.items?.size ?: 0
+        override fun getViewAt(position: Int) = rows?.let { if (position in it.items.indices) it.row(style, position) else null }
+        override fun getLoadingView(): RemoteViews? = null
+        override fun getViewTypeCount() = 1
+        override fun getItemId(position: Int) = position.toLong()
+        override fun hasStableIds() = false
+    }
 }
 
 class TodayTimetableWidget : AppWidgetProvider() {
@@ -293,19 +369,20 @@ class TodayTimetableWidget : AppWidgetProvider() {
                 val now = ZonedDateTime.now(campusZone)
                 val today = now.toLocalDate()
                 val model = TodayAgenda.read(context, today)
-                val visible = model.remaining(now.toLocalTime())
-                val open = Intent(context, cn.mudlife.app.MainActivity::class.java)
+                val rows = AgendaRows(context, model, now.toLocalTime())
+                // Enter through the opaque forwarding activity so launchers don't animate a stale Home frame.
+                val open = Intent(context, TimetableActivity::class.java)
                     .setAction(OPEN_TODAY)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
                 val click = PendingIntent.getActivity(context, 1, open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
                 for (id in ids) {
-                    manager.updateAppWidget(id, sizedAgendaCard(context, visible, now.toLocalTime(), click,
-                        newOptions ?: manager.getAppWidgetOptions(id)))
+                    manager.updateAppWidget(id, rows.sizedCard(click, newOptions ?: manager.getAppWidgetOptions(id)))
                 }
-                val nextBoundary = model.items.asSequence().flatMap { sequenceOf(it.start, it.end) }
-                    .filterNotNull().filter { it > now.toLocalTime() }.minOrNull()
-                val nextUpdate = nextBoundary?.let { today.atTime(it).atZone(campusZone) }
-                    ?: today.plusDays(1).atStartOfDay(campusZone)
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+                    @Suppress("DEPRECATION")
+                    manager.notifyAppWidgetViewDataChanged(ids, R.id.tt_widget_rows)
+                }
+                val nextUpdate = model.nextUpdate(now)
                 val alarms = context.getSystemService(AlarmManager::class.java)
                 val at = nextUpdate.toInstant().toEpochMilli()
                 val alarm = boundaryAlarm(context)

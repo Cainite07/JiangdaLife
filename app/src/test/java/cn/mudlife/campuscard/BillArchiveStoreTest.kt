@@ -46,6 +46,24 @@ class BillArchiveStoreTest {
         assertNull(store().read("other"))
     }
 
+    @Test fun selectedMonthAndComparisonArriveBeforeHistoryWithoutDuplicateReads() = runBlocking {
+        val month = YearMonth.of(2026, 1)
+        val rows = (0L..3L).map { bill(month.minusMonths(it), "bill") }
+        val archive = BillArchive(rows, 11L, mapOf(month to 22L))
+        assertEquals(BillArchiveStore.WriteResult.SAVED, store().write("owner", archive))
+        val reads = mutableListOf<String>()
+        val reader = BillArchiveStore(temp.root, { prefs }, { reads += it.name; it.readText() }, { _, _ -> error("unexpected write") })
+        var preview: BillArchive? = null
+        val full = reader.read("owner", month) {
+            assertEquals(3, reads.size)
+            preview = it
+        }
+        assertEquals(BillArchive(rows.take(2), 0L, mapOf(month to 22L, month.minusMonths(1) to 11L)), preview)
+        assertEquals(archive, full)
+        assertEquals(5, reads.size)
+        assertEquals(5, reads.distinct().size)
+    }
+
     @Test fun historyCanExceedOldLimitAcrossMonthsAndOwnersStaySeparate() = runBlocking {
         val month = YearMonth.of(2026, 10)
         val rows = listOf(month.plusMonths(1), month).map { bill(it, "a").copy(description = "x".repeat(3_050_000)) }

@@ -120,8 +120,8 @@ internal object UjsTimetable {
     private val summerStart = LocalDate.of(2026, 4, 7)
     private val winterStart = LocalDate.of(2026, 10, 8)
     private val early = listOf("主楼", "主A", "主Ａ", "生环楼", "汽车能动", "京江楼")
-    // The notice calls these 京江楼; the academic system uses e.g. 本部京江3号楼3101.
-    private val jingjiangBuilding = Regex("""京江\s*第?\s*[一二三四五六七八九十0-9０-９]+\s*号?\s*(?:教学)?楼""")
+    // 教务导入既有“本部京江3号楼3101”，也有省略楼号的“京江3101”。
+    private val jingjiangBuilding = Regex("""京江\s*(?:第?\s*[一二三四五六七八九十0-9０-９]+\s*号?\s*(?:教学)?楼|[0-9０-９]{4}(?![0-9０-９]))""")
     private val middle = listOf("三江", "材料楼", "机械楼", "新校区")
     private val late = listOf("三山", "讲堂", "实践楼")
     private val separate = listOf("长山", "附属医院", "基础工程训练中心", "附属学校")

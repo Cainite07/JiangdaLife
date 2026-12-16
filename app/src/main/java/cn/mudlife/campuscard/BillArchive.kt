@@ -79,10 +79,12 @@ class BillArchiveStore internal constructor(
         return BillArchive(records(json.getJSONArray("records")), json.getLong("savedAt"), monthTimes(json.optJSONObject("months")))
     }
 
-    private suspend fun <T> access(block: () -> T): T =
+    private suspend fun <T> access(block: suspend () -> T): T =
         lock.withLock { withContext(Dispatchers.IO) { block() } }
 
-    suspend fun read(owner: String): BillArchive? = access {
+    suspend fun read(
+        owner: String, firstMonth: YearMonth? = null, onFirstMonths: suspend (BillArchive) -> Unit = {}
+    ): BillArchive? = access {
         val dir = directory(owner)
         val current = index(dir, owner)
         if (current == null) {
@@ -91,7 +93,23 @@ class BillArchiveStore internal constructor(
             attempt(dir, owner) { replace(dir, owner, old) }
             return@access old
         }
-        val rows = current.parts.values.flatMap { records(JSONArray(readFile(File(dir, it)))) }
+        // Publish the selected month and its comparison month without decoding either file twice.
+        val pending = current.parts.toMutableMap()
+        fun readPart(id: String) = records(JSONArray(readFile(File(dir, id))))
+        val rows = mutableListOf<Bill>()
+        if (firstMonth != null) {
+            val times = mutableMapOf<YearMonth, Long>()
+            for (month in listOf(firstMonth, firstMonth.minusMonths(1))) {
+                pending.remove(month.toString())?.let { rows += readPart(it) }
+                val saved = current.times[month] ?: current.savedAt
+                if (saved > 0) times[month] = saved
+            }
+            // The rest of the history is still unknown, even for a complete archive.
+            if (pending.isNotEmpty() && firstMonth in times) {
+                onFirstMonths(BillArchive(rows.sortedByDescending { it.time }, 0L, times))
+            }
+        }
+        for (id in pending.values) rows += readPart(id)
         collectUnused(dir, current)
         BillArchive(rows.sortedByDescending { it.time }, current.savedAt, current.times)
     }
@@ -201,8 +219,8 @@ private class BillArchiveFiles(private val app: Context) {
 object BillLedger {
     fun direction(bill: Bill): String = bill.direction.takeIf { it == "1" || it == "2" }
         ?: when (BillPolicy.prefix(bill.type)) { "+" -> "1"; "−" -> "2"; else -> "" }
-    fun months(records: List<Bill>): List<YearMonth> = (listOf(YearMonth.now()) + records.mapNotNull {
-        runCatching { YearMonth.parse(it.time.take(7)) }.getOrNull()
-    }).distinct().sortedDescending()
+    fun months(records: List<Bill>): List<YearMonth> = (listOf(YearMonth.now()) +
+        records.asSequence().map { it.time.take(7) }.distinct().mapNotNull { runCatching { YearMonth.parse(it) }.getOrNull() }
+    ).distinct().sortedDescending()
     fun key(bill: Bill) = listOf(bill.id, bill.time, bill.fen, bill.type, bill.direction, bill.merchant).joinToString("|")
 }

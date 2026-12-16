@@ -115,7 +115,7 @@ class TeachingCalendarTest {
         assertEquals("3–4节", today.items.first().periods)
         assertEquals("10:10–11:50 · 三江楼", today.items.first().detail)
         assertEquals("长山校区", today.items.last().detail)
-        assertEquals("今天没有安排课程", TodayAgenda.forDay(date.plusDays(2), calendar, rows) { emptyList() }.message)
+        assertEquals("", TodayAgenda.forDay(date.plusDays(2), calendar, rows) { emptyList() }.message)
         assertEquals("所选学期已结束", TodayAgenda.forDay(date.plusWeeks(20), calendar, rows) { emptyList() }.message)
     }
 
@@ -153,39 +153,37 @@ class TeachingCalendarTest {
         assertEquals(listOf(15, 16), oldBells.map { it.number })
     }
 
-    @Test fun desktopCardResizingShowsOnlyWholeCoursesAndUpdatesTheOverflowCount() {
-        val sizes = agendaCardSizes(total = 3, fixedHeightPx = 96, rowHeightPx = 86, density = 2f)
-        fun cardAt(heightDp: Int) = sizes.last { it.minHeightDp <= heightDp }
-        val short = cardAt(140)
-        assertEquals(2, short.visibleRows)
-        assertEquals(1, short.remainingRows)
-        val tall = cardAt(181)
-        assertEquals(3, tall.visibleRows)
-        assertEquals(0, tall.remainingRows)
+    @Test fun widgetRemovesEachCourseAtItsEndAndClearsTheLastOne() {
+        val date = LocalDate.of(2026, 12, 15)
+        val rows = listOf(
+            SavedCourse("a", TimetableCourse("传热学", 2, 3, 4, "1-16周", "京江3101")),
+            SavedCourse("b", TimetableCourse("大学体育", 2, 5, 6, "9-16周", "本部 体育馆")),
+            SavedCourse("c", TimetableCourse("课程设计", 2, 9, 11, "13-18周", "京江2310"))
+        )
+        val day = TodayAgenda.forDay(date, calendar, rows) { UjsTimetable.periods(date, it) }
+        fun order(clock: String) = day.remaining(LocalTime.parse(clock)).map { it.name }
+        fun at(clock: String) = date.atTime(LocalTime.parse(clock)).atZone(campusZone)
+        assertEquals(listOf("传热学", "大学体育", "课程设计"), order("10:00"))
+        assertEquals(at("11:40"), day.nextUpdate(at("10:00")))
+        assertEquals(listOf("大学体育", "课程设计"), order("11:40"))
+        assertEquals(at("13:30"), day.nextUpdate(at("11:40")))
+        assertEquals(LessonState.CURRENT, day.items[1].state(LocalTime.of(13, 30)))
+        assertEquals(at("15:10"), day.nextUpdate(at("13:30")))
+        assertEquals("课程设计", order("15:10").first())
+        assertEquals(listOf("课程设计"), order("20:15"))
+        assertEquals(at("21:05"), day.nextUpdate(at("20:15")))
+        assertTrue(order("21:05").isEmpty())
+        assertTrue(day.message.isEmpty())
+        assertEquals(date.plusDays(1).atStartOfDay(campusZone), day.nextUpdate(at("21:05")))
     }
 
-    @Test fun compactDesktopAgendaFollowsTheCurrentAndNextClass() {
-        val date = LocalDate.of(2026, 11, 9)
-        val rows = listOf(
-            SavedCourse("a", TimetableCourse("上午课", 1, 3, 4, "每周", "三江楼")),
-            SavedCourse("b", TimetableCourse("下午课", 1, 5, 6, "每周", "三山楼"))
-        )
-        val today = TodayAgenda.forDay(date, calendar, rows) { UjsTimetable.periods(date, it) }
-        assertEquals("上午课", today.currentOrNext(LocalTime.of(9, 0))?.name)
-        assertEquals("上午课", today.currentOrNext(LocalTime.of(11, 30))?.name)
-        assertEquals("下午课", today.currentOrNext(LocalTime.of(11, 50))?.name)
-        assertNull(today.currentOrNext(LocalTime.of(23, 0)))
-        val unconfirmed = TodayAgenda.forDay(date, calendar, rows) { emptyList() }
-        assertEquals("3–4节", unconfirmed.currentOrNext(LocalTime.NOON)?.timeLabel)
-    }
-    @Test fun widgetHidesOnlyCompletedClassesAtTheEndBoundary() {
-        val end = LocalTime.of(11, 40)
-        val morning = AgendaItem("传热学", "3–4节", "", end = end)
-        val upcoming = AgendaItem("实验", "7节", "", end = LocalTime.of(17, 0))
-        val uncertain = AgendaItem("待确认", "9节", "")
-        val day = TodayAgenda("周四", "今天没有安排课程", listOf(morning, upcoming, uncertain))
-        assertEquals(day.items, day.remaining(end.minusSeconds(1)).items)
-        assertEquals(listOf(upcoming, uncertain), day.remaining(end).items)
-        assertEquals("今日课程已结束", day.copy(items = listOf(morning)).remaining(end).message)
+    @Test fun widgetKeepsUnconfirmedCoursesWithoutBlockingKnownTimes() {
+        val unknown = AgendaItem("待确认", "3–4节", "")
+        val morning = AgendaItem("上午课", "1–2节", "", end = LocalTime.of(9, 40))
+        val upcoming = AgendaItem("实验", "7节", "", start = LocalTime.of(15, 30), end = LocalTime.of(16, 15))
+        val day = TodayAgenda("周四", "", listOf(morning, unknown, upcoming))
+        assertEquals(listOf(upcoming, unknown), day.remaining(LocalTime.NOON))
+        assertEquals(listOf(unknown), day.remaining(LocalTime.of(16, 15)))
+        assertEquals("3–4节", unknown.timeLabel)
     }
 }

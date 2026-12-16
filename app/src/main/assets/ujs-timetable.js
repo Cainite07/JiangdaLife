@@ -45,7 +45,7 @@
         return false;
     }
 
-    function readCourse(block, slot) {
+    function readCourse(block, weekday, cellStart, rowSpan) {
         const title = block.querySelector(".title");
         const name = text(title).replace(/\s+/g, " ");
         if (!name || name.length > 160) return null;
@@ -68,9 +68,11 @@
             /^[（(]\s*(\d{1,2})(?:\s*[-－–—~～至]\s*(\d{1,2}))?\s*节\s*[)）]\s*(.+)$/
         );
         if (!schedule) return null;
-        const [weekday, startPeriod] = slot;
+        const startPeriod = Number(schedule[1]);
         const endPeriod = Number(schedule[2] || schedule[1]);
-        if (Number(schedule[1]) !== startPeriod || endPeriod < startPeriod || endPeriod > 30) return null;
+        if (startPeriod < cellStart || endPeriod < startPeriod || endPeriod > 30) return null;
+        // Merged cells can contain later lessons in other weeks. Without a span, keep the original start check.
+        if (rowSpan > 1 ? endPeriod >= cellStart + rowSpan : startPeriod !== cellStart) return null;
         const weeks = schedule[3].trim();
         // Preserve the school's week notation, including discontinuous and odd/even weeks.
         const ranges = weeks.split(/[,，、;；]/);
@@ -129,7 +131,7 @@
         if (text(remainder).replace(/[\s\u00a0]/g, "")) unknown++;
         for (const block of blocks) {
             seen++;
-            const course = id && readCourse(block, [Number(id[1]), Number(id[2])]);
+            const course = id && readCourse(block, Number(id[1]), Number(id[2]), cell.rowSpan);
             if (!course) unknown++;
             else if (course.pending) pendingCount++;
             else rows.push(course);

@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/tt_widget_root" android:layout_width="match_parent" android:layout_height="match_parent"
+    android:orientation="vertical" android:background="@drawable/today_timetable_background"
+    android:paddingHorizontal="@dimen/tt_widget_horizontal_padding" android:paddingVertical="@dimen/tt_widget_vertical_padding">
+    <LinearLayout android:id="@+id/tt_widget_header" android:layout_width="match_parent"
+        android:layout_height="@dimen/tt_widget_header_height" android:orientation="horizontal">
+        <TextView android:id="@+id/tt_widget_week" style="@style/TimetableWidgetDate"
+            android:layout_width="wrap_content" android:layout_height="wrap_content" android:textColor="@color/tt_widget_ink" />
+        <TextView android:id="@+id/tt_widget_date" style="@style/TimetableWidgetDate"
+            android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:gravity="end" />
+    </LinearLayout>
+    <TextView android:id="@+id/tt_widget_empty" android:layout_width="match_parent" android:layout_height="0dp"
+        android:layout_weight="1" android:gravity="center" android:includeFontPadding="false" android:lineSpacingExtra="8dp"
+        android:autoSizeTextType="uniform" android:autoSizeMinTextSize="9sp" android:autoSizeMaxTextSize="14sp"
+        android:autoSizeStepGranularity="1sp" android:textColor="@color/tt_widget_detail" android:text="@string/timetable_widget_free" />
+</LinearLayout>

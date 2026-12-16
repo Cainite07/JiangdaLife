@@ -88,6 +88,19 @@ internal class DeviceBillStore(
         restored = true
     }
 
+    fun preload(): Job? {
+        if (!ready() || restored || archive == null) return null
+        return requests.launch {
+            try {
+                lock.withLock { restore() }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Leave restored false so opening the page can retry and report the error.
+            }
+        }
+    }
+
     private suspend fun AccountRequests.Request.query(month: YearMonth, force: Boolean) = lock.withLock {
         ensureCurrent()
         loading = loading + month

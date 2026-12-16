@@ -76,6 +76,21 @@ class DeviceBillStoreTest {
         assertEquals(before, calls); assertEquals(1, reopened.records[end]!!.size)
     }
 
+    @Test fun preloadingStaleDeviceCacheOnlyReadsDiskUntilEntry() = runBlocking {
+        val disk = Disk()
+        disk.saveMonth("a", end, CachedDeviceMonth(emptyList(), 1L, "expense-v2:1:10"))
+        var calls = 0
+        val vm = store(this, disk, targets = { calls++; projects }) { month, _ -> listOf(bill(month)) }
+        vm.preload()!!.join()
+        assertTrue(end in vm.records)
+        assertEquals(0, calls)
+        assertTrue(vm.foregroundLoading.isEmpty())
+        assertNull(vm.preload())
+        vm.load(end)!!.join()
+        assertEquals(1, calls)
+        assertEquals(1, vm.records.getValue(end).size)
+    }
+
     @Test fun historyAndForegroundShareTheSameThreeNetworkSlots() = runBlocking {
         var active = 0; var peak = 0
         val entered = CompletableDeferred<Unit>()

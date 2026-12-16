@@ -11,6 +11,8 @@ import androidx.lifecycle.viewModelScope
 import cn.mudlife.app.model.billMonthIsFresh
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.ensureActive
@@ -51,7 +53,7 @@ class CampusViewModel(app: Application) : AndroidViewModel(app) {
     private var billHistorySavedAt = 0L
     private var billMonthTimes by mutableStateOf(emptyMap<YearMonth, Long>())
     private val dirtyBillMonths = mutableMapOf<YearMonth, Int>()
-    private var billCacheRestored = false
+    private var billRestore: Job? = null
     private var syncingBillMonth: YearMonth? = null
     private var fetchingBillMonth: YearMonth? = null
     private var manualBillRefresh = false
@@ -98,7 +100,16 @@ class CampusViewModel(app: Application) : AndroidViewModel(app) {
     private var refreshJob: Job? = null
     private var balanceCheck: Job? = null
 
-    init { if (hasSession) refresh() }
+    init {
+        if (hasSession) {
+            refresh()
+            val owner = session.paymentAccount
+            if (owner.isNotBlank()) {
+                val saved = session.unifiedPeriod("$owner|").ifBlank { session.billPeriod }
+                restoreBills(owner, BillPeriodPolicy.restore(saved))
+            }
+        }
+    }
 
     fun refreshVisibleBalance() {
         if (!needsLogin && System.currentTimeMillis() - updatedAt > 3_000) refreshBalance()
@@ -265,10 +276,37 @@ class CampusViewModel(app: Application) : AndroidViewModel(app) {
     fun billMonthComplete(month: YearMonth?) = billsComplete || (month != null && month in billMonthTimes)
     fun hasBillCache(month: YearMonth?) = billMonthComplete(month) || (month == null && billMonthTimes.isNotEmpty())
 
+    // One local read per verified card. Entering the page shares the in-flight read.
+    private fun restoreBills(owner: String, month: YearMonth?): Job {
+        if (owner != billsOwner) { resetBills(); billsOwner = owner }
+        billRestore?.let { return it }
+        return viewModelScope.launch {
+            fun publish(stored: BillArchive) {
+                if (owner != billsOwner || owner != session.paymentAccount) return
+                allBills = stored.records
+                billHistorySavedAt = stored.savedAt
+                billsComplete = stored.savedAt > 0
+                billMonthTimes = stored.months
+            }
+            try {
+                billArchive.read(owner, month) { preview ->
+                    withContext(Dispatchers.Main.immediate) { publish(preview) }
+                }?.let(::publish)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                if (owner == billsOwner && owner == session.paymentAccount) {
+                    archiveNeedsRebuild = true
+                    billArchiveWarning = "本机学校账单缓存暂不可读，正在重新同步"
+                }
+            }
+        }.also { billRestore = it }
+    }
+
     private fun syncBills(month: YearMonth?, force: Boolean): Job? {
         val owner = session.paymentAccount
         if (!hasSession || owner.isBlank() || needsLogin) return null
-        if (owner != billsOwner) { resetBills(); billsOwner = owner }
+        val restore = restoreBills(owner, month)
         val currentMonth = YearMonth.now()
         val selected = month ?: currentMonth
         val dirty = dirtyBillMonths.keys.toList()
@@ -289,27 +327,9 @@ class CampusViewModel(app: Application) : AndroidViewModel(app) {
         billForeground = foreground
         billJob = viewModelScope.launch {
             try {
-                if (!billCacheRestored) {
-                    val stored = try {
-                        billArchive.read(owner)
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (_: Exception) {
-                        ensureBillOwner(owner, generation)
-                        archiveNeedsRebuild = true
-                        billArchiveWarning = "本机学校账单缓存暂不可读，正在重新同步"
-                        null
-                    }
-                    ensureBillOwner(owner, generation)
-                    billCacheRestored = true
-                    if (stored != null) {
-                        allBills = stored.records
-                        billHistorySavedAt = stored.savedAt
-                        billsComplete = stored.savedAt > 0
-                        billMonthTimes = stored.months
-                        billBusy = !hasBillCache(month)
-                    }
-                }
+                restore.join()
+                ensureBillOwner(owner, generation)
+                billBusy = !hasBillCache(month)
                 var savedDuringSync = false
                 for (requested in target) {
                     val revision = dirtyBillMonths[requested]
@@ -392,11 +412,12 @@ class CampusViewModel(app: Application) : AndroidViewModel(app) {
         billArchiveWarning = null
         archiveWritePending = false
         archiveNeedsRebuild = false
+        billRestore?.cancel(); billRestore = null
         billJob?.cancel(); billGeneration++
         billForeground?.complete(Unit)
         billForeground = null
         allBills = emptyList(); billsComplete = false; billsOwner = ""; billHistorySavedAt = 0
-        billMonthTimes = emptyMap(); dirtyBillMonths.clear(); billCacheRestored = false; syncingBillMonth = null
+        billMonthTimes = emptyMap(); dirtyBillMonths.clear(); syncingBillMonth = null
         fetchingBillMonth = null
         billBusy = false; billSyncBusy = false; billError = null
     }
