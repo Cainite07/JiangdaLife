@@ -104,7 +104,7 @@ class TimetableImportActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(6), 0, dp(9), 0)
         }
-        bar.addView(button("返回") { finish() })
+        bar.addView(button("返回") { goBack() })
         bar.addView(heading(if (readingExams) "导入考试信息" else "教务同步"), LinearLayout.LayoutParams(0, -2, 1f))
         bar.minimumHeight = dp(56)
         root.addView(bar, LinearLayout.LayoutParams(-1, -2))

@@ -4,4 +4,6 @@
     <string name="timetable_widget_name">Today’s timetable</string>
     <string name="timetable_widget_description">Today’s classes, times and rooms</string>
     <string name="timetable_widget_free">(〃´▽`〃)\nNo classes left today!</string>
+    <string name="water_widget_name">Water dispenser</string>
+    <string name="water_widget_description">Start or stop hot and cold water from the home screen</string>
 </resources>

@@ -89,7 +89,8 @@ data class BillDTO(
     val beforeMoney: String? = null,
     val afterMoney: String? = null
 ) {
-    val safeOrderId: String get() = orderId ?: billId?.toString() ?: orderNo ?: "0"
+    val safeOrderId: String get() = listOfNotNull(orderId, orderNo, billId?.toString())
+        .firstOrNull { it.isNotBlank() && it != "0" } ?: "0"
 
     val safeConsumeDate: String get() = when {
         !consumeDate.isNullOrBlank() -> consumeDate

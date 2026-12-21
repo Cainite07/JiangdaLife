@@ -55,7 +55,7 @@ import java.time.YearMonth
     var categoryMenu by remember { mutableStateOf(false) }
     var balanceOpen by rememberSaveable { mutableStateOf(false) }
     var monthMenu by remember { mutableStateOf(false) }
-    var detail by remember(campus.currentCard?.account) { mutableStateOf<Bill?>(null) }
+    var detail by remember(owner, deviceOwner, lifeLoggedIn) { mutableStateOf<Bill?>(null) }
     var limit by rememberSaveable(period, category, selectedDay, owner, deviceOwner) { mutableIntStateOf(50) }
     val devices = life.deviceBills
     val deviceMonth = month ?: YearMonth.now()
@@ -281,7 +281,8 @@ import java.time.YearMonth
                 .removeSuffix(" · 扣款来源待核实，暂不计入支出")
                 .takeUnless { it == "扣款来源待核实，暂不计入支出" }.orEmpty() else bill.description
             if (description.isNotBlank()) Text(description)
-            if (bill.id.isNotBlank()) Text("订单 ${bill.id}", fontSize = 12.sp)
+            val order = bill.id.removePrefix("device:pending:").removePrefix("device:")
+            if (order.isNotBlank() && !order.startsWith(bill.time + ":")) Text("订单 $order", fontSize = 12.sp)
         }
     }, confirmButton = { TextButton(onClick = { tap(); detail = null }) { Text("关闭") } }) }
 }

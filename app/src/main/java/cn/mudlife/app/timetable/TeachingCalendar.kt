@@ -58,6 +58,12 @@ internal data class ClassMoment(
     val row: SavedCourse, val starts: LocalDateTime, val ends: LocalDateTime, val isOngoing: Boolean
 )
 
+internal fun nextHeadingChange(today: LocalDate, lesson: ClassMoment?): LocalDateTime = when {
+    lesson == null || lesson.starts.toLocalDate() != today -> today.plusDays(1).atStartOfDay()
+    lesson.isOngoing -> lesson.ends
+    else -> lesson.starts
+}
+
 internal class TeachingCalendar(val firstMonday: LocalDate, configuredWeeks: Int? = null) {
     init { require(firstMonday.dayOfWeek == DayOfWeek.MONDAY) { "开学日期应为第一周的周一" } }
 

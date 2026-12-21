@@ -4,7 +4,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
-import android.provider.Settings
 import android.net.Uri
 import androidx.core.content.FileProvider
 import com.google.gson.Gson
@@ -167,24 +166,14 @@ object UpdateManager {
           catch (e: Exception) { Result.failure(e) }
     }
 
-    fun installApk(context: Context, file: File): Result<Unit> = runCatching {
+    internal suspend fun installApk(context: Context, file: File, version: Int) {
         check(!BuildConfig.DEBUG) { "修复预览版不安装正式版更新" }
-            validateUpdate(context, file)
-            if (Build.VERSION.SDK_INT >= 26 && !context.packageManager.canRequestPackageInstalls()) {
-                context.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${context.packageName}"))
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                error("请允许江大生活安装应用，返回后再次点更新")
-            }
-            val apkUri = FileProvider.getUriForFile(
-                context,
-                "${context.packageName}.fileprovider",
-                file
-            )
-            val intent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(apkUri, "application/vnd.android.package-archive")
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION
-            }
-            context.startActivity(intent)
+        withContext(Dispatchers.IO) { validateUpdate(context, file, version) }
+        val apkUri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        context.startActivity(Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(apkUri, "application/vnd.android.package-archive")
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION
+        })
     }
 
     @Suppress("DEPRECATION")

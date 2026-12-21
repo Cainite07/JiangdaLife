@@ -68,7 +68,7 @@ class PaymentOwnershipTest {
         try {
             store.save("fixture-a")
             select("fixture-a", "card-a")
-            assertTrue(store.beginPayment("card-a", "electric", 123))
+            assertTrue(store.beginPayment("card-a", "electric", 5400, "100", "0.54"))
             assertFalse(store.beginPayment("card-a", "card", 123))
             assertTrue(SessionStore(context).ownsPendingPayment)
             select("fixture-a", "card-b")
@@ -79,7 +79,7 @@ class PaymentOwnershipTest {
             assertFalse(store.ownsPendingPayment)
             select("fixture-b", "card-a")
             assertTrue(store.ownsPendingPayment)
-            assertEquals(123L, store.pendingFen)
+            assertEquals(5400L, store.pendingFen)
         } finally {
             store.clear()
         }

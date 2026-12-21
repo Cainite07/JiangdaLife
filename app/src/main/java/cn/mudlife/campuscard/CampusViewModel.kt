@@ -8,7 +8,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import cn.mudlife.app.model.billMonthCovered
 import cn.mudlife.app.model.billMonthIsFresh
+import cn.mudlife.app.model.missingBillMonths
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -265,8 +267,8 @@ class CampusViewModel(app: Application) : AndroidViewModel(app) {
                     }
                     code = null
                 }
-            } catch (_: LoginExpired) { needsLogin = true; codeError = "学校会话需要更新" }
-            catch (e: IOException) { codeError = e.takeIf { it is SchoolFailure }?.message ?: "付款码加载失败，请检查网络后重试" }
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { codeError = featureFailure(e, "付款码加载失败，请稍后重试") }
             finally { if (generation == codeGeneration) { codeBusy = false; code = null; codeSeconds = 0 } }
         }
     }
@@ -276,8 +278,8 @@ class CampusViewModel(app: Application) : AndroidViewModel(app) {
         rulesBusy = true; rulesError = null; rules = null
         viewModelScope.launch {
             try { rules = api.rechargeRules(fee) }
-            catch (_: LoginExpired) { needsLogin = true; rulesError = "请先更新学校登录" }
-            catch (e: IOException) { rulesError = e.takeIf { it is SchoolFailure }?.message ?: "充值规则暂时无法获取，请稍后重试" }
+            catch (e: CancellationException) { throw e }
+            catch (e: Exception) { rulesError = featureFailure(e, "充值规则暂时无法获取，请稍后重试") }
             finally { rulesBusy = false }
         }
     }
@@ -285,8 +287,14 @@ class CampusViewModel(app: Application) : AndroidViewModel(app) {
     fun updateBrightCode(value: Boolean) { brightCode = value; session.brightCode = value }
     fun enterBills(month: YearMonth?) = syncBills(month, false)
     fun refreshBills(month: YearMonth?) = syncBills(month, true)
-    fun billMonthComplete(month: YearMonth?) = billsComplete || (month != null && month in billMonthTimes)
-    fun hasBillCache(month: YearMonth?) = billMonthComplete(month) || (month == null && billMonthTimes.isNotEmpty())
+    fun billMonthComplete(month: YearMonth?): Boolean {
+        val current = YearMonth.now()
+        val selected = month ?: current
+        val savedAt = billMonthTimes[selected] ?: billHistorySavedAt
+        return billMonthCovered(selected, current, savedAt) &&
+            (month != null || billsComplete && missingBillMonths(current, billHistorySavedAt, billMonthTimes).isEmpty())
+    }
+    fun hasBillCache(month: YearMonth?) = billsComplete || if (month == null) billMonthTimes.isNotEmpty() else month in billMonthTimes
 
     // One local read per verified card. Entering the page shares the in-flight read.
     private fun restoreBills(owner: String, month: YearMonth?): Job {
@@ -343,10 +351,10 @@ class CampusViewModel(app: Application) : AndroidViewModel(app) {
                 ensureBillOwner(owner, generation)
                 billBusy = !hasBillCache(month)
                 var savedDuringSync = false
-                for (requested in target) {
+                suspend fun syncMonth(requested: YearMonth) {
                     val revision = dirtyBillMonths[requested]
                     val savedAt = billMonthTimes[requested] ?: billHistorySavedAt
-                    if (!force && revision == null && billMonthIsFresh(requested, currentMonth, savedAt, System.currentTimeMillis())) continue
+                    if (!force && revision == null && billMonthIsFresh(requested, currentMonth, savedAt, System.currentTimeMillis())) return
                     fetchingBillMonth = requested
                     val fresh = fetchBillPages(requested)
                     ensureBillOwner(owner, generation)
@@ -360,6 +368,7 @@ class CampusViewModel(app: Application) : AndroidViewModel(app) {
                     saveBillArchive(owner, generation, requested, fresh)
                     savedDuringSync = true
                 }
+                for (requested in target) syncMonth(requested)
                 if (!savedDuringSync && archiveWritePending && (force || billArchiveWarning == null)) {
                     saveBillArchive(owner, generation)
                 }
@@ -369,11 +378,15 @@ class CampusViewModel(app: Application) : AndroidViewModel(app) {
                 if (!billsComplete) {
                     val history = fetchBillPages(null)
                     ensureBillOwner(owner, generation)
+                    billMonthTimes = billMonthTimes.filter { (m, at) -> billMonthCovered(m, currentMonth, at) }
                     val alreadySynced = billMonthTimes.keys.map(YearMonth::toString).toSet()
-                    allBills = (history.filterNot { it.time.take(7) in alreadySynced } + allBills).sortedByDescending { it.time }
+                    allBills = (history.filterNot { it.time.take(7) in alreadySynced } +
+                        allBills.filter { it.time.take(7) in alreadySynced }).sortedByDescending { it.time }
                     billHistorySavedAt = System.currentTimeMillis()
                     billsComplete = true
                     saveBillArchive(owner, generation)
+                } else {
+                    for (missing in missingBillMonths(currentMonth, billHistorySavedAt, billMonthTimes)) syncMonth(missing)
                 }
             } catch (e: kotlinx.coroutines.CancellationException) { throw e }
             catch (e: Exception) {
@@ -539,7 +552,7 @@ class CampusViewModel(app: Application) : AndroidViewModel(app) {
         resetBills()
         viewModelScope.launch { billArchive.clear() }
         favorites = emptyList(); resetElectric()
-        hideCode(); session.clear(); hasSession = false; needsLogin = false; cards = emptyList(); methods = emptyList()
+        hideCode(); session.clear(keepPaidElectricity = true); hasSession = false; needsLogin = false; cards = emptyList(); methods = emptyList()
         config = null; rules = null; updatedAt = 0; error = null
     }
 }

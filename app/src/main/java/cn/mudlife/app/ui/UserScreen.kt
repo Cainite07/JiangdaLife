@@ -1,5 +1,10 @@
 package cn.mudlife.app.ui
 
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -239,7 +244,7 @@ internal fun UseCodesPage(
                     )
                     Switch(
                         checked = isDryerCodeOn,
-                        enabled = PrefsHelper.isLoggedIn,
+                        enabled = PrefsHelper.isLoggedIn && !viewModel.savingUseCode,
                         onCheckedChange = { checked ->
                             HapticHelper.click(context)
                             viewModel.toggleUseCodeStatus(checked)
@@ -260,14 +265,13 @@ internal fun UseCodesPage(
     }
 
     if (viewModel.showDryerCodeModal) {
-        val candidateCode = viewModel.candidateUseCode.ifEmpty {
-            viewModel.useCodeData?.useCode?.ifEmpty { null } ?: PrefsHelper.useCode
-        }
+        val candidateCode = viewModel.candidateUseCode
         val remainTimes = viewModel.remainUseCodeTimes
         val isRolling = viewModel.isRollingUseCode
+        val saving = viewModel.savingUseCode
 
         AlertDialog(
-            onDismissRequest = { viewModel.closeDryerCodeModal() },
+            onDismissRequest = { if (!saving) viewModel.closeDryerCodeModal() },
             title = {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -341,12 +345,12 @@ internal fun UseCodesPage(
                         HapticHelper.click(context)
                         viewModel.confirmUseCandidateCode()
                     },
-                    enabled = candidateCode.isNotEmpty() && !isRolling,
+                    enabled = candidateCode.isNotBlank() && !isRolling && !saving,
                     colors = ButtonDefaults.buttonColors(containerColor = AppColors.Accent),
                     shape = RoundedCornerShape(14.dp)
                 ) {
                     Text(
-                        "确认使用",
+                        if (saving) "设置中…" else "确认使用",
                         color = AppColors.OnAccent,
                         fontWeight = FontWeight.Bold
                     )
@@ -354,7 +358,7 @@ internal fun UseCodesPage(
             },
             dismissButton = {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(onClick = { viewModel.closeDryerCodeModal() }) {
+                    TextButton(enabled = !saving, onClick = { viewModel.closeDryerCodeModal() }) {
                         Text("取消", color = AppColors.TextSecondary)
                     }
                     Spacer(Modifier.width(4.dp))
@@ -363,7 +367,7 @@ internal fun UseCodesPage(
                             HapticHelper.click(context)
                             viewModel.rollNewUseCode()
                         },
-                        enabled = remainTimes > 0 && !isRolling,
+                        enabled = remainTimes > 0 && !isRolling && !saving,
                         shape = RoundedCornerShape(14.dp),
                         border = BorderStroke(1.dp, AppColors.Accent.copy(alpha = 0.5f))
                     ) {
@@ -435,6 +439,9 @@ internal fun AppUpdateDialog(updates: AppUpdateState) {
     if (!updates.showUpdateDialog) return
     val info = updates.updateInfo ?: return
     val context = LocalContext.current
+    val installPermission = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        if (updates.readyToInstall) updates.startDownloadUpdate(context)
+    }
     val downloading = updates.isDownloadingUpdate
     val download = updates.updateDownload
     val progress = download.fraction?.takeIf { download.phase == cn.mudlife.app.utils.UpdateDownloadPhase.DOWNLOADING }
@@ -493,12 +500,19 @@ internal fun AppUpdateDialog(updates: AppUpdateState) {
                         if (!BuildConfig.DEBUG) Button(
                             onClick = {
                                 HapticHelper.click(context)
-                                updates.startDownloadUpdate(context)
+                                updates.startDownloadUpdate(context) {
+                                    installPermission.launch(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                        Uri.parse("package:${context.packageName}")))
+                                }
                             },
                             modifier = Modifier.weight(1.5f),
                             shape = RoundedCornerShape(12.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = AppColors.Accent, contentColor = AppColors.OnAccent)
-                        ) { Text(if (error == null) "下载更新" else "重试下载", fontWeight = FontWeight.SemiBold) }
+                        ) { Text(when {
+                            updates.readyToInstall -> "继续安装"
+                            error != null -> "重试下载"
+                            else -> "下载更新"
+                        }, fontWeight = FontWeight.SemiBold) }
                     }
                 }
             }

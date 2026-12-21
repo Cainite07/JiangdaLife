@@ -113,7 +113,7 @@ class SchoolActivity : ComponentActivity() {
         target = intent.getStringExtra("target").orEmpty()
         creationStarted = state?.getBoolean("creationStarted") ?: false
         payStarted = state?.getBoolean("payStarted") ?: false
-        handedToWechat = state?.getBoolean("handedToWechat") ?: false
+        handedToWechat = payStarted || state?.getBoolean("handedToWechat") == true
         paymentConfirmed = state?.getBoolean("paymentConfirmed") ?: false
         browser = createBrowser()
         setContent { CampusTheme {
@@ -166,9 +166,12 @@ class SchoolActivity : ComponentActivity() {
             account.isBlank() || account != session.paymentAccount -> fail("请返回卡包，重新确认付款账户")
             session.pendingCheckout.isNotBlank() && !session.ownsPendingPayment -> fail("无法确认原订单所属校园卡，请先核对学校流水")
             paymentConfirmed -> if (!electric) close() else { stage = PaymentPolicy.message(PaymentState.CREDITED); handedToWechat = true }
+            session.pendingCheckout.isNotBlank() && (session.pendingFen != fen || electric != (session.pendingKind == "electric")) ->
+                fail("已有另一笔充值，请返回核对原订单")
+            handedToWechat -> stage = "正在核对原订单…"
             electric && session.pendingKind == "electric" && session.pendingOrderId.isNotBlank() -> {
                 creationStarted = true
-                if (handedToWechat || !session.canResumeElectric) handedToWechat = true else prepareElectric()
+                if (session.canResumeElectric) prepareElectric() else handedToWechat = true
             }
             Navigation.checkout(session.pendingCheckout) -> { creationStarted = true; browser.loadUrl(session.pendingCheckout) }
             session.pendingCheckout.isNotBlank() || creationStarted -> fail("上次充值的状态尚不确定，已停止重复创建订单。请先核对学校充值记录。")
@@ -217,8 +220,15 @@ class SchoolActivity : ComponentActivity() {
                     updateLoginPhase(uri)
                 }
                 if (uri.host in setOf("ykt.ujs.edu.cn", "ecardpay.ujs.edu.cn")) referer = "https://${uri.host}/"
-                if (payment && creationStarted && account == session.paymentAccount && Navigation.checkout(url)) {
-                    session.recordPaymentRoute(url!!, Navigation.checkoutReference(url)?.orderId.orEmpty()); checks = 0
+                val checkout = if (payment && creationStarted) Navigation.checkoutReference(url) else null
+                if (checkout != null) {
+                    val route = if (electric) "electric" else url!!
+                    if (account != session.paymentAccount || !session.recordPaymentRoute(route, checkout.orderId)) {
+                        view.stopLoading()
+                        fail("充值订单已变化，请返回核对原订单")
+                        return
+                    }
+                    checks = 0
                 }
                 handler.removeCallbacksAndMessages(null)
             }
@@ -438,6 +448,10 @@ class SchoolActivity : ComponentActivity() {
             if((options.minAmount&&amount<Number(options.minAmount))||(options.maxAmount&&amount>Number(options.maxAmount))||(options.onlyInt&&!Number.isInteger(amount)))return 'amount_rejected';
             if(!options.isEnter&&!(options.selectLayout||[]).some(x=>Number(x)===amount))return 'amount_rejected';
             if(!vm.allowRecharge||vm.btnLoad)return 'not_ready';
+            window.__mudConfirm=()=>{
+              if(vm._isDestroyed||vm.btnLoad||!vm.allowRecharge||String(vm.accountValue)!==String(entry.myID)||Number(vm.amountValue.number)!==Number(amount))return false;
+              vm.confirm();return true;
+            };
             return 'ready';})()
         """.trimIndent()
         browser.evaluateJavascript(expression) { raw ->
@@ -450,7 +464,9 @@ class SchoolActivity : ComponentActivity() {
                     if (!session.beginPayment(account, "card", fen)) { fail("无法保存当前账户的订单，请先核对已有订单"); return@evaluateJavascript }
                     creationStarted = true
                     stage = "正在创建学校充值订单，请勿重复操作…"
-                    browser.evaluateJavascript("(()=>{const q=[document.querySelector('#app')?.__vue__];while(q.length){const v=q.shift();if(!v)continue;if(typeof v.confirm==='function'&&v.amountOptions){if(v.btnLoad)return false;v.confirm();return true}q.push(...(v.${'$'}children||[]))}return false})()", null)
+                    browser.evaluateJavascript("typeof window.__mudConfirm==='function'&&window.__mudConfirm()") { submitted ->
+                        if (submitted == "false") orderNotSubmitted("充值信息已变化，尚未创建订单。")
+                    }
                 }
                 else -> fail("学校未允许这个账户或金额充值，尚未创建订单。请返回核对。")
             }
@@ -492,7 +508,8 @@ class SchoolActivity : ComponentActivity() {
     }
     private fun electricTick() {
         if (failure || handedToWechat || !active || isFinishing || isDestroyed || payStarted || electricReview) return
-        if (Uri.parse(browser.url).host != "ykt.ujs.edu.cn" || Uri.parse(browser.url).path?.startsWith("/charge-app") != true) return
+        val uri = browser.url?.let(Uri::parse) ?: return
+        if (uri.host != "ykt.ujs.edu.cn" || uri.path?.startsWith("/charge-app") != true) return
         handler.removeCallbacksAndMessages(null)
         if (++checks > 120) { fail(if (creationStarted) "电费订单状态待核对，已保留记录，请勿重复下单" else "电费服务准备超时，尚未创建订单"); return }
         val d = electricDorm
@@ -511,7 +528,15 @@ class SchoolActivity : ComponentActivity() {
               if(Number(c.orders.tranamt).toFixed(2)!==${quote(Money.yuan(fen))})return {state:'mismatch'};
               if(String(c.orders.status)!=='0')return {state:'check',id};
               const methods=c.pay.filter(x=>String(x.remark||'').includes('weixin')||x.name==='微信');if(!methods.length)return {state:'wait'};if(methods.length!==1)return {state:'unsupported'};
-              if(!c.payment||c.payment.payid!==methods[0].payid){c.change(methods[0].payid,methods[0].name);return {state:'wait',id}}return {state:'cashier',id};}
+              if(!c.payment||c.payment.payid!==methods[0].payid){c.change(methods[0].payid,methods[0].name);return {state:'wait',id}}
+              if(c.isLoading)return {state:'wait',id};
+              window.__mudPay=()=>{
+                if(c._isDestroyed||c.isLoading||c.payment?.payid!==methods[0].payid||String(c.orders.status)!=='0')return false;
+                if(c.orders.orderid&&String(c.orders.orderid)!==id)return false;
+                if(String(c.orderid||sessionStorage.getItem('orderid'))!==id||Number(c.orders.tranamt).toFixed(2)!==${quote(Money.yuan(fen))})return false;
+                c.toPay();return true;
+              };
+              return {state:'cashier',id};}
             if(${quote(savedOrder)}){const root=document.querySelector('#app')?.__vue__;if(!root?.${'$'}router)return {state:'wait'};if(!window.__mudResume){window.__mudResume=true;sessionStorage.setItem('orderid',${quote(savedOrder)});root.${'$'}router.replace({name:'confirmPay'})}return {state:'wait'}}
             if(${creationStarted}){const id=sessionStorage.getItem('orderid')||'';return {state:'wait',id}}
             const payload=JSON.parse(${quote(data ?: "null")});
@@ -570,8 +595,7 @@ class SchoolActivity : ComponentActivity() {
                         fail("电费原订单需要核对，已停止跳转微信。")
                         return@evaluateJavascript
                     }
-                    payStarted = true; stage = "正在打开微信，请核对宿舍和金额…"
-                    browser.evaluateJavascript("(()=>{const q=[document.querySelector('#app')?.__vue__];while(q.length){const v=q.shift();if(!v)continue;if(typeof v.toPay==='function'&&Array.isArray(v.pay)&&v.orders){if(v.isLoading)return false;v.toPay();return true}q.push(...(v.${'$'}children||[]))}return false})()", null)
+                    startWechatPayment()
                 }
                 "check" -> { handedToWechat = true; reconcilePayment() }
                 else -> fail("学校返回的宿舍、金额或支付方式需要重新核对，已停止提交")
@@ -591,38 +615,61 @@ class SchoolActivity : ComponentActivity() {
         stage = "正在创建电费订单，请勿重复操作…"
         browser.evaluateJavascript("location.origin===${quote(SchoolApi.ORIGIN)}&&typeof window.__mudSubmitElectric==='function'&&window.__mudSubmitElectric()") { result ->
             if (result == "false") {
-                if (session.ownsPendingPayment && account == session.paymentAccount && session.pendingKind == "electric" &&
-                    session.pendingOrderId.isBlank() && session.pendingFen == fen) session.clearPending()
-                fail("宿舍或金额需要重新核对，尚未创建订单。")
+                orderNotSubmitted("宿舍或金额需要重新核对，尚未创建订单。")
             } else if (!failure) {
                 handler.postDelayed(::electricTick, 500)
             }
         }
     }
 
+    private fun orderNotSubmitted(message: String) {
+        val kind = if (electric) "electric" else "card"
+        if (session.ownsPendingPayment && account == session.paymentAccount && session.pendingKind == kind &&
+            session.pendingCheckout == "creating" && session.pendingFen == fen) session.clearPending()
+        fail(message)
+    }
+
     private fun payWhenReady() {
         if (payStarted || failure || handedToWechat || !active) return
         if (++checks > 60) { fail("订单已保留，但微信支付服务准备超时，请先核对订单状态"); return }
-        val expected = if (fen > 0) quote(Money.yuan(fen)) else "null"
+        val order = Navigation.checkoutReference(browser.url) ?: return
+        if (session.pendingOrderId != order.orderId || session.pendingFen != fen || !session.ownsPendingPayment) {
+            fail("充值订单已变化，请返回核对原订单")
+            return
+        }
+        val expected = quote(Money.yuan(fen))
         val expression = """
             (()=>{const q=[document.querySelector('#app')?.__vue__];let vm;while(q.length){const v=q.shift();if(!v)continue;if(typeof v.toPay==='function'&&Array.isArray(v.payList)&&v.orderInfo){vm=v;break}q.push(...(v.${'$'}children||[]))}
-            if(!vm||!vm.payList.length)return 'wait';
-            if($expected!==null&&Number(vm.orderInfo.tranamt).toFixed(2)!==$expected)return 'amount_mismatch';
+            if(!vm||!vm.payList.length||vm.loading)return 'wait';
+            if(vm.orderInfo.orderid&&String(vm.orderInfo.orderid)!==${quote(order.orderId)})return 'order_mismatch';
+            if(Number(vm.orderInfo.tranamt).toFixed(2)!==$expected)return 'amount_mismatch';
             const methods=vm.payList.filter(x=>x.remark==='weixin'||String(x.name||'')==='微信');
             if(methods.length!==1||vm.payid)return 'unsupported';
-            vm.payMethod=methods[0];return 'ready';})()
+            vm.payMethod=methods[0];
+            window.__mudPay=()=>{
+              if(vm._isDestroyed||vm.loading||vm.payMethod?.payid!==methods[0].payid||Number(vm.orderInfo.tranamt).toFixed(2)!==$expected)return false;
+              if(vm.orderInfo.orderid&&String(vm.orderInfo.orderid)!==${quote(order.orderId)})return false;
+              vm.toPay();return true;
+            };
+            return 'ready';})()
         """.trimIndent()
         browser.evaluateJavascript(expression) { raw ->
-            if (payStarted || failure || handedToWechat || isFinishing || isDestroyed || !active) return@evaluateJavascript
+            if (payStarted || failure || handedToWechat || isFinishing || isDestroyed || !active ||
+                Navigation.checkoutReference(browser.url)?.orderId != order.orderId) return@evaluateJavascript
             val result = runCatching { JSONTokener(raw).nextValue() as? String }.getOrNull()
             when (result) {
                 "wait" -> handler.postDelayed(::payWhenReady, 500)
-                "ready" -> {
-                    payStarted = true; stage = "正在打开微信，请在微信中核对金额…"
-                    browser.evaluateJavascript("(()=>{const q=[document.querySelector('#app')?.__vue__];while(q.length){const v=q.shift();if(!v)continue;if(typeof v.toPay==='function'&&Array.isArray(v.payList)&&v.orderInfo){if(v.loading)return false;v.toPay();return true}q.push(...(v.${'$'}children||[]))}return false})()", null)
-                }
+                "ready" -> startWechatPayment()
                 else -> fail("学校订单金额或支付方式需要重新核对，已停止自动跳转，订单已保留")
             }
+        }
+    }
+
+    private fun startWechatPayment() {
+        payStarted = true
+        stage = if (electric) "正在打开微信，请核对宿舍和金额…" else "正在打开微信，请在微信中核对金额…"
+        browser.evaluateJavascript("typeof window.__mudPay==='function'&&window.__mudPay()") { started ->
+            if (started == "false" && !handedToWechat && !failure) fail("暂未打开微信，原订单已保留")
         }
     }
 

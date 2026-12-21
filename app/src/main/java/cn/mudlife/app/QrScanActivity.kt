@@ -68,34 +68,27 @@ class QrScanActivity : ComponentActivity() {
         const val EXTRA_SN_CODE = "sn_code"
         const val EXTRA_ERROR = "error"
 
-        fun parseSnCode(raw: String?): String? {
-            if (raw.isNullOrBlank()) return null
-            val trimmed = raw.trim()
-            // 兼容带有 URL 的二维码：提取参数或路径末尾
-            val target = if (trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)) {
-                val uri = try { android.net.Uri.parse(trimmed) } catch (_: Exception) { null }
-                uri?.getQueryParameter("sn")
-                    ?: uri?.getQueryParameter("snCode")
-                    ?: uri?.getQueryParameter("device")
-                    ?: uri?.getQueryParameter("mac")
-                    ?: uri?.lastPathSegment
-                    ?: trimmed
-            } else trimmed
+        private val deviceParams = listOf("sn", "snCode", "device", "mac", "macAddress")
+        private val mac = Regex("[0-9A-F]{2}([:-][0-9A-F]{2}){5}")
+        private val deviceId = Regex("[0-9A-Z]{6,20}")
 
-            val parts = target.split(",")
-            val candidate = parts.lastOrNull()?.trim() ?: target.trim()
-            val normalized = candidate.replace(":", "").uppercase()
-            // 1. 优先匹配 12 位标准十六进制 MAC
-            if (normalized.length == 12 && normalized.matches(Regex("[0-9A-F]{12}"))) {
-                return normalized
-            }
-            // 2. 兼容 6~20 位字母/数字设备编号（如直饮水机 8 位数字 62591102 等）
-            if (normalized.length in 6..20 && normalized.matches(Regex("[0-9A-Z]+"))) {
-                return normalized
-            }
-            // 3. 兜底提取字符串中连续 6-16 位的十六进制或字母数字
-            val match = Regex("(?<![0-9A-Za-z])[0-9A-Za-z]{6,16}(?![0-9A-Za-z])").find(raw)
-            return match?.value?.uppercase()
+        fun parseSnCode(raw: String?): String? {
+            val text = raw?.trim()?.takeIf(String::isNotEmpty) ?: return null
+            val link = text.startsWith("http://", true) || text.startsWith("https://", true)
+            val target = if (link) {
+                val uri = android.net.Uri.parse(text)
+                val names = uri.queryParameterNames
+                deviceParams.firstNotNullOfOrNull { key ->
+                    names.firstOrNull { it.equals(key, true) }?.let(uri::getQueryParameter)?.takeIf(String::isNotBlank)
+                } ?: uri.lastPathSegment?.takeIf { it.any(Char::isDigit) } ?: return null
+            } else text
+
+            val candidate = target.substringAfterLast(',').trim().uppercase()
+            if (mac.matches(candidate)) return candidate.replace(":", "").replace("-", "")
+            if (deviceId.matches(candidate)) return candidate
+            // Never use a domain or query name as a device number.
+            return Regex("(?<![0-9A-Z])[0-9A-Z]{6,20}(?![0-9A-Z])")
+                .findAll(candidate).firstOrNull { it.value.any(Char::isDigit) }?.value
         }
     }
 

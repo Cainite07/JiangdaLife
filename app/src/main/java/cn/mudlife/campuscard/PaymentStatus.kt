@@ -38,7 +38,10 @@ class PendingPayment private constructor(val checkout: String, val orderId: Stri
             if (checkout.isBlank() || session.pendingFen <= 0) return null
             if (session.pendingKind == "electric") {
                 if (!session.pendingOrderId.matches(Regex("[A-Za-z0-9_-]{1,200}"))) return null
-            } else if (Navigation.checkoutReference(checkout) == null) return null
+            } else {
+                val reference = Navigation.checkoutReference(checkout) ?: return null
+                if (session.pendingOrderId.isNotBlank() && session.pendingOrderId != reference.orderId) return null
+            }
             return PendingPayment(checkout, session.pendingOrderId, session.pendingKind, session.pendingFen, session.paymentAccount)
         }
     }
@@ -68,7 +71,7 @@ internal suspend fun PendingPayment.reconcile(session: SessionStore, query: Paym
             if (!matches(session)) return null
             val order = response.optJSONArray("orderList").objects().singleOrNull { it.clean("orderid") == id }
                 ?: return PaymentResult(PaymentState.UNKNOWN)
-            val state = PaymentPolicy.state(order.optInt("status", -1), fen, order.clean("tranamt"))
+            val state = PaymentPolicy.state(order.clean("status").toIntOrNull() ?: -1, fen, order.clean("tranamt"))
             result = PaymentResult(state)
             if (state != PaymentState.AWAITING) break
         }
@@ -100,7 +103,7 @@ private suspend fun PendingPayment.electricEntry(session: SessionStore, query: P
         val id = it.clean("ORDERID")
         if (id.isNotBlank()) id == orderId else Money.parseYuan(it.clean("TRANAMT").ifBlank { it.clean("AMOUNT") }) == fen
     }.sortedByDescending { it.clean("ORDERID") == orderId }
-    for (bill in candidates.take(3)) {
+    for (bill in candidates.distinctBy { it.clean("TURNOVERID") }) {
         if (!matches(session)) return null
         val turnover = bill.clean("TURNOVERID")
         if (!turnover.matches(Regex("[A-Za-z0-9_-]{1,200}"))) continue

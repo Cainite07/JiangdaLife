@@ -49,7 +49,9 @@ object DeviceExpenses {
     }
 
     fun rows(records: List<Bill>): List<StatementRow> = records.sortedByDescending { it.time }.groupBy { it.time.take(10) }.flatMap { (day, bills) ->
-        val (drinking, normal) = bills.partition { CampusBillLedger.category(it) == CampusBillCategory.WATER }
+        val (drinking, normal) = bills.partition {
+            BillLedger.direction(it) == "2" && CampusBillLedger.category(it) == CampusBillCategory.WATER
+        }
         normal.map { StatementRow(BillLedger.key(it), listOf(it)) } +
             if (drinking.isEmpty()) emptyList() else listOf(StatementRow("water:$day", drinking, true))
     }

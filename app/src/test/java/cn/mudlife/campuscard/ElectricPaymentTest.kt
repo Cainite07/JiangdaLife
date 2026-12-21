@@ -128,11 +128,57 @@ class ElectricPaymentTest {
         assertEquals("new-order", session.pendingOrderId)
     }
 
+    @Test fun paidElectricityReturnsOnlyAfterTheOriginalCardIsVerifiedAgain() {
+        val session = start()
+        val failed = checkEntry(session, "12")
+        session.clear(keepPaidElectricity = true)
+        assertFalse(session.hasSession)
+        assertTrue(session.pendingCheckout.isEmpty())
+        assertFalse(prefs.all.values.any { it.toString().contains("fixture") })
+        fun login(account: String): SessionStore {
+            val store = reopen()
+            store.save("login-$account")
+            assertNull(store.pendingElectricEntry)
+            assertTrue(store.selectAccount(store.token, account, CampusCard(account, "", "", account, null, null, emptyList(), false)))
+            return store
+        }
+        val other = login("B")
+        assertNull(other.pendingElectricEntry)
+        assertTrue(other.pendingCheckout.isEmpty())
+        other.clear(keepPaidElectricity = true)
+        val owner = login("A")
+        assertEquals(failed, owner.pendingElectricEntry)
+        assertFalse(owner.canResumeElectric)
+        assertEquals("target", owner.pendingOrderId)
+        assertEquals(PaymentState.CREDITED, checkEntry(owner, "01")?.state)
+        owner.clear(keepPaidElectricity = true)
+        assertTrue(login("A").pendingCheckout.isEmpty())
+    }
+
+    @Test fun fourthSameAmountBillCanBeTheOnlyMatchingOrder() = runBlocking {
+        val session = start()
+        val records = JSONArray()
+        for (id in listOf("one", "two", "three", "bill")) {
+            records.put(JSONObject().put("TURNOVERID", id).put("TRANAMT", 54))
+        }
+        val result = requireNotNull(PendingPayment.capture(session)).reconcile(session) { path, params, _ ->
+            when {
+                path.endsWith("/personal_data") -> response()
+                path.endsWith("/app_account") -> JSONObject().put("accountList", records)
+                else -> detail(params.getValue("turnoverid"), "02")
+            }
+        }
+        assertEquals(PaymentState.ENTRY_FAILED, result?.state)
+    }
+
     @Test fun campusCardPaymentStillCompletesWithoutLookingUpElectricity() {
         val session = start()
         session.clearPending()
         assertTrue(session.beginPayment("A", "card", 5400))
-        session.recordPaymentRoute("https://ykt.ujs.edu.cn/payment/?orderid=target&token=example-token", "target")
+        val checkout = "https://ykt.ujs.edu.cn/payment/?orderid=target&token=example-token"
+        assertTrue(session.recordPaymentRoute(checkout, "target"))
+        assertFalse(session.recordPaymentRoute(checkout.replace("target", "other"), "other"))
+        assertEquals(checkout, session.pendingCheckout)
         val result = runBlocking {
             requireNotNull(PendingPayment.capture(session)).reconcile(session) { path, _, token ->
                 assertEquals("/charge/order/personal_data", path)

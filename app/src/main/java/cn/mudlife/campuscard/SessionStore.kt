@@ -6,6 +6,7 @@ import android.content.SharedPreferences
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import cn.mudlife.app.BuildConfig
+import org.json.JSONObject
 
 /** Passwords and payment codes are never persisted. Network errors never erase login. */
 class SessionStore internal constructor(context: Context, open: (Context) -> SharedPreferences) {
@@ -51,8 +52,18 @@ class SessionStore internal constructor(context: Context, open: (Context) -> Sha
                 ?.number?.trim()?.takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
             val previous = timetableOwner
             if (selectedAccount != account || previous != owner || preferences?.getBoolean("payment_card_unverified", false) == true) {
-                check(prefs.edit().putString("selected_account", account)
-                    .putString("timetable_owner", owner).putBoolean("payment_card_unverified", verifiedCard?.account != account).commit())
+                val edit = prefs.edit().putString("selected_account", account)
+                    .putString("timetable_owner", owner).putBoolean("payment_card_unverified", verifiedCard?.account != account)
+                if (verifiedCard?.account == account && account.isNotBlank() && pendingCheckout.isBlank()) {
+                    prefs.getString("$SAVED_ENTRY$account", null)?.let { saved ->
+                        val entry = JSONObject(saved)
+                        edit.putString("pending_account", account).putString("pending_kind", "electric")
+                            .putString("pending_checkout", "electric").putString("pending_order_id", entry.getString("id"))
+                            .putLong("pending_fen", entry.getLong("fen")).putBoolean("pending_entry_failed", entry.getBoolean("failed"))
+                            .putString("pending_entry_reason", entry.optString("reason")).remove("$SAVED_ENTRY$account")
+                    }
+                }
+                check(edit.commit())
                 if (owner != previous) notifyTimetableWidget()
             }
             return true
@@ -80,11 +91,14 @@ class SessionStore internal constructor(context: Context, open: (Context) -> Sha
             .putString("pending_checkout", "creating").commit()
     }
 
-    fun recordPaymentRoute(checkout: String, orderId: String) {
-        val prefs = preferences ?: return
-        if (pendingKind == "electric" && pendingOrderId.isNotBlank() && pendingOrderId != orderId) return
-        if (ownsPendingPayment) check(prefs.edit().putString("pending_checkout", checkout)
-            .putString("pending_order_id", orderId).commit())
+    fun recordPaymentRoute(checkout: String, orderId: String): Boolean {
+        val prefs = preferences ?: return false
+        if (!ownsPendingPayment || orderId.isBlank() || pendingOrderId.let { it.isNotBlank() && it != orderId }) return false
+        if (pendingKind == "electric") {
+            if (checkout != "electric") return false
+        } else if (Navigation.checkoutReference(checkout)?.orderId != orderId) return false
+        if (pendingCheckout == checkout && pendingOrderId == orderId) return true
+        return prefs.edit().putString("pending_checkout", checkout).putString("pending_order_id", orderId).commit()
     }
     val pendingCheckout: String
         get() = preferences?.getString("pending_checkout", "").orEmpty()
@@ -147,15 +161,28 @@ class SessionStore internal constructor(context: Context, open: (Context) -> Sha
             notifyTimetableWidget()
         }
     }
-    fun clear() {
+    fun clear(keepPaidElectricity: Boolean = false) {
         val prefs = preferences ?: return
         synchronized(accountLock) {
-            check(prefs.edit().clear().commit())
+            val edit = prefs.edit()
+            if (keepPaidElectricity) {
+                // Retain only the receipt needed for a later posting check, never a checkout URL or token.
+                prefs.all.keys.filterNot { it.startsWith(SAVED_ENTRY) }.forEach(edit::remove)
+                val owner = prefs.getString("pending_account", null)
+                if (!owner.isNullOrBlank() && pendingKind == "electric" && prefs.contains("pending_entry_failed")) {
+                    val entry = JSONObject().put("id", pendingOrderId).put("fen", pendingFen)
+                        .put("failed", prefs.getBoolean("pending_entry_failed", false))
+                        .put("reason", prefs.getString("pending_entry_reason", ""))
+                    edit.putString("$SAVED_ENTRY$owner", entry.toString())
+                }
+            } else edit.clear()
+            check(edit.commit())
             notifyTimetableWidget()
         }
     }
 
     private companion object {
+        const val SAVED_ENTRY = "electric_receipt_"
         val accountLock = Any()
     }
 }
@@ -190,6 +217,8 @@ object BillPeriodPolicy {
 
 object RechargePolicy {
     val presets = listOf(1000L, 5000L, 10000L, 20000L)
+    fun options(rules: RechargeRules?): List<Long> =
+        if (rules != null && !rules.custom) rules.amounts.distinct().filter { allowed(it, rules) } else presets
     fun allowed(fen: Long?, rules: RechargeRules?): Boolean = fen != null && rules != null &&
         fen in rules.minFen..rules.maxFen && (!rules.wholeYuan || fen % 100L == 0L) && (rules.custom || fen in rules.amounts)
 }

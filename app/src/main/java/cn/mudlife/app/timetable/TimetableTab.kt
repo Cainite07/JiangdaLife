@@ -38,6 +38,8 @@ import cn.mudlife.app.ui.theme.LocalAppColors
 import cn.mudlife.app.utils.PrefsHelper
 import cn.mudlife.app.ui.TimetableTabPage
 import cn.mudlife.campuscard.SessionStore
+import kotlinx.coroutines.delay
+import java.time.Duration
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
@@ -184,6 +186,7 @@ private class TimetableController(
     private val pager: TimetableWeekPager
     private val photo: ImageView
     private var heading by mutableStateOf(WeekHeading())
+    private var headingChange by mutableStateOf<LocalDateTime?>(null)
     private val menus = mutableStateListOf<TimetableMenuEntry>()
     private var nextMenuId = 0
     private var terms by mutableStateOf(emptyList<String>())
@@ -257,6 +260,12 @@ private class TimetableController(
 
     @Composable
     fun Screen(standalone: Boolean, contentPadding: PaddingValues) {
+        headingChange?.let { at ->
+            LaunchedEffect(at) {
+                delay(Duration.between(LocalDateTime.now(campusZone), at).toMillis().coerceAtLeast(0L) + 1L)
+                if (activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) onResume(returning = false)
+            }
+        }
         AndroidView(factory = { photo.newHost() }, modifier = Modifier.fillMaxSize())
         showScreens(pager.view, standalone, contentPadding)
     }
@@ -301,6 +310,7 @@ private class TimetableController(
         if (term == null) {
             pager.refresh(0, 1)
             heading = WeekHeading()
+            headingChange = null
             return
         }
         lastWeek = displayOptions.termWeeks ?: TimetableLimits.MAX_WEEKS
@@ -356,8 +366,11 @@ private class TimetableController(
         val monday = calendar?.dateOf(week)
         val active = rows.filter { weeksByExpression[it.course.weeks]?.contains(week) == true }
         val timeSpan = monday?.let { "${it.format(shortDate)} – ${it.plusDays(6).format(shortDate)}" }
+        val now = LocalDateTime.now(campusZone)
+        val today = now.toLocalDate()
         val moment = if (calendar?.weekOf(today) == week)
-            calendar.nextClass(active.filter { it.course.weekday == today.dayOfWeek.value }, LocalDateTime.now(campusZone), settings::periods) else null
+            calendar.nextClass(active.filter { it.course.weekday == today.dayOfWeek.value }, now, settings::periods) else null
+        headingChange = nextHeadingChange(today, moment)
         val summary = when {
             unknownWeeks > 0 -> "${unknownWeeks} 条安排待确认周次"
             moment != null && moment.starts.toLocalDate() == today ->

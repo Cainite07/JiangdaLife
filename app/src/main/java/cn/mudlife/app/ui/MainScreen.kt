@@ -196,16 +196,10 @@ fun MainScreen(
         val promptText = viewModel.selectedDevice?.startingText ?: "正在开启设备..."
         LaunchedEffect(Unit) {
             kotlinx.coroutines.delay(15_000)
-            if (viewModel.isStartingShower) {
-                viewModel.isStartingShower = false
-                viewModel.toastMessage = "开阀超时，请重试"
-            }
+            viewModel.dismissDeviceStart(timedOut = true)
         }
         AlertDialog(
-            onDismissRequest = {
-                viewModel.isStartingShower = false
-                viewModel.toastMessage = "已取消"
-            },
+            onDismissRequest = { viewModel.dismissDeviceStart() },
             shape = RoundedCornerShape(22.dp),
             containerColor = AppColors.SolidSurface,
             title = { Text(promptText, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center,
@@ -221,10 +215,9 @@ fun MainScreen(
             },
             confirmButton = {},
             dismissButton = {
-                TextButton(onClick = {
-                    viewModel.isStartingShower = false
-                    viewModel.toastMessage = "已取消"
-                }) { Text("取消") }
+                TextButton(onClick = { viewModel.dismissDeviceStart() }) {
+                    Text(if (viewModel.startSubmitted) "收起" else "取消")
+                }
             }
         )
     }

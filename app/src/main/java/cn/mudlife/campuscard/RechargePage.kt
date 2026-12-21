@@ -19,7 +19,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 @Composable internal fun RechargePage(vm: CampusViewModel, proceed: (Long, String) -> Unit) {
-    val card = vm.currentCard ?: return
+    val card = vm.currentCard
+    if (card == null) {
+        if (vm.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+        else Column {
+            Text(vm.error ?: "暂无可充值的校园卡")
+            TextButton(onClick = vm::refresh) { Text("重新加载") }
+        }
+        return
+    }
     val config = vm.config
     val targets = buildList {
         if (config != null && config.accountType != "1") add(card.account to "实体卡账户")
@@ -29,12 +37,13 @@ import androidx.compose.ui.unit.sp
     var preset by rememberSaveable(card.account) { mutableStateOf<Long?>(null) }
     var custom by rememberSaveable(card.account) { mutableStateOf("") }
     var initialized by rememberSaveable(card.account) { mutableStateOf(false) }
-    var confirming by remember { mutableStateOf(false) }
+    var confirming by remember(card.account, target) { mutableStateOf(false) }
     val rules = vm.rules
+    val amounts = RechargePolicy.options(rules)
     val focus = LocalFocusManager.current
     LaunchedEffect(rules) {
         if (rules != null && !initialized) {
-            preset = RechargePolicy.presets.firstOrNull { RechargePolicy.allowed(it, rules) }
+            preset = amounts.firstOrNull { RechargePolicy.allowed(it, rules) }
             initialized = true
         }
     }
@@ -56,7 +65,7 @@ import androidx.compose.ui.unit.sp
             }
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("选择金额", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = colors.onSurface)
-                RechargePolicy.presets.chunked(2).forEach { pair ->
+                amounts.chunked(2).forEach { pair ->
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         pair.forEach { amount ->
                             val allowed = RechargePolicy.allowed(amount, rules)
@@ -66,7 +75,7 @@ import androidx.compose.ui.unit.sp
                                 color = if (selected) colors.primary else colors.surface,
                                 border = BorderStroke(if (selected) 1.4.dp else .7.dp, if (selected) colors.primary else colors.outline)) {
                                 Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
-                                    Text((amount / 100).toString(), fontSize = 22.sp, fontWeight = FontWeight.Medium,
+                                    Text(Money.yuan(amount).trimEnd('0').trimEnd('.'), fontSize = 22.sp, fontWeight = FontWeight.Medium,
                                         color = when { selected -> colors.onPrimary; allowed -> colors.onSurface; else -> colors.onSurfaceVariant.copy(alpha = .4f) })
                                     Text(" 元", fontSize = 12.sp, color = if (selected) colors.onPrimary else colors.onSurfaceVariant)
                                 }
@@ -76,7 +85,8 @@ import androidx.compose.ui.unit.sp
                 }
             }
             OutlinedTextField(value = custom, onValueChange = { value ->
-                if (value.length <= 8 && value.all { it.isDigit() || it == '.' }) { custom = value; preset = null }
+                custom = value
+                preset = null
             }, enabled = rules?.custom == true, label = { Text("自定义金额") }, prefix = { Text("¥", fontSize = 15.sp) },
                 singleLine = true, textStyle = TextStyle(fontSize = 20.sp), shape = RoundedCornerShape(13.dp),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.fillMaxWidth(),

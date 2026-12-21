@@ -39,7 +39,7 @@ suspend fun SchoolApi.bills(page: Int, month: YearMonth?, type: String, size: In
     val filters = billDates(month).toMutableMap()
     if (type.isNotBlank()) filters["type"] = type
     val data = get("/berserker-search/search/personal/turnover", filters + mapOf("size" to "$size", "current" to "$page")).getJSONObject("data")
-    return BillPage(data.optJSONArray("records").objects().map { r ->
+    return BillPage(data.getJSONArray("records").objects().map { r ->
         val merchant = r.clean("toMerchant")
         val typeName = r.clean("turnoverType").ifBlank { r.clean("consumeTypeName") }
         Bill(r.clean("orderId"), BillPolicy.title(r.clean("typeId"), merchant, r.clean("resume"), r.clean("payName"), r.clean("tranCode")),

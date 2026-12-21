@@ -193,7 +193,7 @@ fun UnifiedApp(life: MainViewModel, campus: CampusViewModel, timetableRequest: I
         }
         DrinkingWaterWidget.refresh(activity)
     }
-    LaunchedEffect(life.isStartingShower, life.isStopping, life.activeOrders.toList(), life.unverifiedOrders.toList()) {
+    LaunchedEffect(life.isStartingShower, life.startSubmitted, life.isStopping, life.activeOrders.toList(), life.unverifiedOrders.toList()) {
         DrinkingWaterWidget.refresh(activity)
     }
     val waterOrderRevision by WaterWidgetControlService.orderRevision.collectAsState()
@@ -213,7 +213,6 @@ fun UnifiedApp(life: MainViewModel, campus: CampusViewModel, timetableRequest: I
     LaunchedEffect(tab, page, campus.currentCard?.account, campus.hasSession) {
         if (campus.hasSession) when {
             page == "electric" -> campus.loadElectric()
-            page == "recharge" -> campus.loadRechargeRules()
             onCardPage || tab == 0 && page.isEmpty() -> campus.refreshVisibleBalance()
         }
     }
@@ -224,7 +223,9 @@ fun UnifiedApp(life: MainViewModel, campus: CampusViewModel, timetableRequest: I
             life.logistics.validateQzhqSession(force = true)
         } else if (page == "setup") life.logistics.validateQzhqSession()
     }
-    LaunchedEffect(page, campus.config?.feeItem) { if (page == "recharge") campus.loadRechargeRules() }
+    LaunchedEffect(page, campus.currentCard?.account, campus.config?.feeItem) {
+        if (page == "recharge" && campus.currentCard != null) campus.loadRechargeRules()
+    }
     DisposableEffect(codeVisible, foreground, campus.brightCode) {
         val enabled = codeVisible && foreground && campus.brightCode
         val previous = activity.window.attributes.screenBrightness
@@ -276,6 +277,7 @@ fun UnifiedApp(life: MainViewModel, campus: CampusViewModel, timetableRequest: I
     }
     BackHandler(page.isNotEmpty() || tab != 0, onBack = back)
     val edgeRoot = page.isEmpty()
+    val showNavigation = edgeRoot && (tab != 0 || !life.isShowering)
     Scaffold(
         containerColor = AppColors.Background,
         snackbarHost = {
@@ -289,7 +291,7 @@ fun UnifiedApp(life: MainViewModel, campus: CampusViewModel, timetableRequest: I
             }
         },
         bottomBar = {
-            if (page.isEmpty() && !life.isShowering) {
+            if (showNavigation) {
                 CampusNavigationBar(tab, life.updates.updateInfo != null) { tab = it }
             }
         }
@@ -415,7 +417,7 @@ fun UnifiedApp(life: MainViewModel, campus: CampusViewModel, timetableRequest: I
         text = { Text("以后可在「我的 → 偏好设置 → 启动引导」重新开启。") },
         confirmButton = { TextButton(onClick = { showGuideLocation = false }) { Text("知道了") } }
     )
-    MudLifeToast(life.toastMessage, bottomSpacing = if (page.isEmpty() && !life.isShowering) 82.dp else 16.dp) { life.toastMessage = null }
+    MudLifeToast(life.toastMessage, bottomSpacing = if (showNavigation) 82.dp else 16.dp) { life.toastMessage = null }
     if (account.isNotEmpty()) {
         val selected = account
         val connected = when (selected) { "school" -> campus.hasSession; "life" -> loggedIn; else -> life.logistics.isQzhqLoggedIn }
@@ -465,7 +467,8 @@ fun UnifiedApp(life: MainViewModel, campus: CampusViewModel, timetableRequest: I
         val entry = campus.pendingElectricEntry
         val electric = session.pendingKind == "electric"
         val owned = session.ownsPendingPayment
-        val canContinue = owned && (!electric || session.canResumeElectric)
+        val payment = PendingPayment.capture(session)
+        val canContinue = payment != null && (!electric || session.canResumeElectric)
         val checking = campus.paymentChecking
         var confirmClear by remember { mutableStateOf(false) }
         if (session.pendingCheckout.isBlank()) {
@@ -483,7 +486,8 @@ fun UnifiedApp(life: MainViewModel, campus: CampusViewModel, timetableRequest: I
                             Text("金额 ¥ " + Money.yuan(session.pendingFen), modifier = Modifier.padding(top = 12.dp))
                             if (session.pendingOrderId.isNotBlank()) Text("订单号 " + session.pendingOrderId)
                         }
-                        else -> Text("继续原订单，避免重复充值。")
+                        canContinue -> Text("继续原订单，避免重复充值。")
+                        else -> Text("请在一卡通核对这笔充值。")
                     }
                     if (!confirmClear) {
                         if (canContinue) TextButton(enabled = !checking, onClick = {
@@ -503,7 +507,7 @@ fun UnifiedApp(life: MainViewModel, campus: CampusViewModel, timetableRequest: I
                 if (confirmClear) TextButton(enabled = !checking && owned, onClick = {
                     tap(); campus.dismissPendingOrder(); pending = false
                 }) { Text("已处理，清除记录") }
-                else TextButton(enabled = !checking && owned && PendingPayment.capture(session) != null, onClick = {
+                else TextButton(enabled = !checking && payment != null, onClick = {
                     tap(); campus.checkPendingPayment(manual = true); pending = false
                 }) { Text(if (checking) "正在核对…" else if (electric) "核对支付与入账" else "查询支付结果") }
             },

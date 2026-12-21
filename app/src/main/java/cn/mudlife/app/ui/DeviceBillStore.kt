@@ -56,7 +56,9 @@ internal class DeviceBillStore(
     val historyMonths: List<YearMonth> get() = historyStart?.let { DeviceHistory.months(it, today()) }.orEmpty()
     val historyDone: Int get() = historyMonths.count { monthComplete(it) }
     val historyComplete: Boolean get() = historyStart != null && historyMonths.all { monthComplete(it) }
-    fun monthComplete(month: YearMonth) = cached[month]?.projects == projectKey && projectKey.startsWith("expense-v2:")
+    fun monthComplete(month: YearMonth) = cached[month]?.let {
+        it.projects == projectKey && projectKey.startsWith("expense-v2:") && billMonthCovered(month, today(), it.savedAt)
+    } == true
 
     fun markDirty(month: YearMonth) {
         if (!ready()) return

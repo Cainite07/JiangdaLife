@@ -49,9 +49,12 @@ class TeachingCalendarTest {
         fun next(time: LocalDateTime) = calendar.nextClass(listOf(row), time, UjsTimetable::periods)
         val start = monday.atTime(8, 0)
         assertEquals(true, next(start)!!.isOngoing)
+        assertEquals(monday.atTime(8, 45), nextHeadingChange(monday, next(start)))
         val breakNext = next(monday.atTime(8, 45))!!
         assertFalse(breakNext.isOngoing)
         assertEquals(monday.atTime(8, 55), breakNext.starts)
+        assertEquals(breakNext.starts, nextHeadingChange(monday, breakNext))
+        assertEquals(monday.plusDays(1).atStartOfDay(), nextHeadingChange(monday, next(monday.atTime(9, 40))))
         assertEquals(monday.plusWeeks(2).atTime(8, 0), next(monday.atTime(9, 40))!!.starts)
         assertNull(next(monday.plusWeeks(2).atTime(9, 40)))
     }

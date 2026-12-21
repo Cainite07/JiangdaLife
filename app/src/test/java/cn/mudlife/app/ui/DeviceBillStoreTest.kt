@@ -166,6 +166,27 @@ class DeviceBillStoreTest {
         assertEquals(setOf(end.minusMonths(27)), queried); assertEquals(28, vm.historyDone)
     }
 
+    @Test fun aMidMonthSnapshotNeedsOneFinalSyncEvenAfterALongBreak() = runBlocking {
+        val snapshot = start.atDay(10).atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+        val middle = start.plusMonths(1)
+        assertFalse(billMonthIsFresh(start, end, snapshot, clock))
+        assertEquals(listOf(middle, start), missingBillMonths(end, snapshot, emptyMap()))
+        assertEquals(listOf(start), missingBillMonths(end, snapshot, mapOf(middle to clock)))
+        assertTrue(missingBillMonths(end, snapshot, mapOf(middle to clock, start to clock)).isEmpty())
+
+        val disk = Disk()
+        val queried = mutableSetOf<YearMonth>()
+        val vm = store(this, disk) { month, _ -> queried += month; listOf(bill(month)) }
+        vm.syncHistory(start)!!.join()
+        val saved = disk.read("a").months.getValue(start)
+        disk.saveMonth("a", start, saved.copy(savedAt = snapshot))
+        queried.clear()
+        val reopened = store(this, disk) { month, _ -> queried += month; listOf(bill(month)) }
+        reopened.syncHistory(start)!!.join()
+        assertEquals(setOf(start), queried)
+        assertTrue(reopened.historyComplete)
+    }
+
     @Test fun calendarPlanningCrossesYearBoundariesAndNeverStopsAtAnEmptyGap() {
         assertEquals(listOf(YearMonth.of(2025, 2), YearMonth.of(2025, 1), YearMonth.of(2024, 12)),
             DeviceHistory.months(YearMonth.of(2024, 12), YearMonth.of(2025, 2)))

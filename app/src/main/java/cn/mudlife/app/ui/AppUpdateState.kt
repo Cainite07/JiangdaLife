@@ -11,6 +11,7 @@ import cn.mudlife.app.utils.UpdateManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
+import java.io.File
 
 internal class AppUpdateState(
     private val scope: CoroutineScope,
@@ -28,6 +29,9 @@ internal class AppUpdateState(
     var updateDownload by mutableStateOf(UpdateDownloadProgress())
         private set
     var updateError by mutableStateOf<String?>(null); private set
+
+    private var downloaded by mutableStateOf<File?>(null)
+    val readyToInstall get() = downloaded != null
 
     private var checkedAtStartup = false
     private var manualUpdateRequested = false
@@ -73,37 +77,37 @@ internal class AppUpdateState(
     fun closeUpdateDialog() {
         if (!isDownloadingUpdate) {
             showUpdateDialog = false
+            downloaded = null
+            updateError = null
         }
     }
 
-    fun startDownloadUpdate(context: Context) {
+    fun startDownloadUpdate(context: Context, requestPermission: (() -> Unit)? = null) {
         val info = updateInfo ?: return
         if (isDownloadingUpdate) return
         isDownloadingUpdate = true
         scope.launch {
-            updateDownload = UpdateDownloadProgress()
             updateError = null
             try {
-                val result = UpdateManager.downloadApk(context, info) { progress ->
-                    updateDownload = progress
+                val file = downloaded?.takeIf { it.isFile } ?: run {
+                    updateDownload = UpdateDownloadProgress()
+                    UpdateManager.downloadApk(context, info) { updateDownload = it }.getOrThrow()
                 }
-                if (result.isSuccess) {
-                    val file = result.getOrNull()
-                    if (file != null) {
-                        UpdateManager.installApk(context, file).fold(
-                            onSuccess = { showUpdateDialog = false },
-                            onFailure = { updateError = it.message ?: "无法打开安装器，请稍后重试" }
-                        )
-                    } else {
-                        updateError = "安装包解析异常"
-                    }
-                } else {
-                    updateError = result.exceptionOrNull()?.message ?: "安装包下载失败，请稍后重试"
+                downloaded = file
+                if (!context.packageManager.canRequestPackageInstalls()) {
+                    if (requestPermission != null) requestPermission() else updateError = "未开启安装权限"
+                    return@launch
                 }
+                updateDownload = updateDownload.copy(phase = cn.mudlife.app.utils.UpdateDownloadPhase.VERIFYING)
+                UpdateManager.installApk(context, file, info.versionCode)
+                downloaded = null
+                showUpdateDialog = false
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (_: Exception) {
-                updateError = "下载更新异常，请稍后重试"
+            } catch (error: Exception) {
+                val installing = readyToInstall
+                downloaded = null
+                updateError = error.message ?: if (installing) "无法打开安装器" else "安装包下载失败，请稍后重试"
             } finally {
                 isDownloadingUpdate = false
             }

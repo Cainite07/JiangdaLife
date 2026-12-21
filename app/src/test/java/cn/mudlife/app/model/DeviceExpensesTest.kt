@@ -39,6 +39,23 @@ class DeviceExpensesTest {
         assertEquals(2, DeviceExpenses.merge(emptyList(), listOf(device, device, second)).size)
     }
 
+    @Test fun missingOrderIdUsesTheOrderNumberBeforeTheInternalBillId() {
+        val raw = dto(id = "").copy(orderNo = "paid-on-campus", billId = 123)
+        val device = DeviceExpenses.parse(BillItem(laundryBillDTO = raw))!!
+        val official = device.bill.copy(id = "paid-on-campus")
+        assertEquals(listOf(official), DeviceExpenses.merge(listOf(official), listOf(device)))
+    }
+
+    @Test fun aWaterRefundStaysVisibleOutsideTheGroupedExpenses() {
+        val paid = school("water", "直饮水", "11:00:00", 4)
+        val refund = paid.copy(id = "refund", type = "3", direction = "1")
+        val rows = DeviceExpenses.rows(listOf(paid, refund))
+        assertEquals(listOf(refund), rows.first().bills)
+        assertFalse(rows.first().drinking)
+        assertEquals(listOf(paid), rows.last().bills)
+        assertTrue(rows.last().drinking)
+    }
+
     @Test fun heatMeterWithoutPaymentSourceStaysVisibleButOutsideExpenseTotals() {
         val pending = DeviceExpenses.parse(BillItem(consumeBillDTO = dto(name = "热水表:M750按键型", payment = "", amount = "2.52", id = "bath")))!!
         assertEquals(CampusBillCategory.BATH, CampusBillLedger.category(pending.bill))

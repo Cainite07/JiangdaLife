@@ -36,6 +36,9 @@ class SessionPolicyTest {
         assertFalse(RechargePolicy.allowed(10000, rules.copy(custom = false)))
         assertFalse(RechargePolicy.allowed(null, rules))
         assertFalse(RechargePolicy.allowed(1000, null))
+        assertEquals(RechargePolicy.presets, RechargePolicy.options(rules))
+        val fixed = RechargeRules(100, 20000, listOf(1250, 1250, 3000, 30000), custom = false, wholeYuan = false)
+        assertEquals(listOf(1250L, 3000L), RechargePolicy.options(fixed))
     }
     @Test fun checkoutTokenIsScopedToOneVerifiedSchoolOrder() {
         val good = "https://ykt.ujs.edu.cn/payment/?orderid=example123&token=example-token"

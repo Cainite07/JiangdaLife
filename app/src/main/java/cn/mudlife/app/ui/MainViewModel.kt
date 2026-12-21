@@ -54,6 +54,9 @@ class MainViewModel(
 
     var isShowering by mutableStateOf(false)
     var isStartingShower by mutableStateOf(false)
+        private set
+    var startSubmitted by mutableStateOf(false)
+        private set
     var isSwitchingWater by mutableStateOf(false)
         private set
     var isStopping by mutableStateOf(false)
@@ -97,7 +100,7 @@ class MainViewModel(
     private var refreshJob: Job? = null
     private var refreshGeneration = 0L
     var isRefreshing by mutableStateOf(false); private set
-    private var activeDeviceSnCodes = mutableSetOf<String>()
+    private var activeDeviceSnCodes by mutableStateOf(emptySet<String>())
     private var timerJob: Job? = null
     private var deviceLookupJob: Job? = null
     private var startDeviceJob: Job? = null
@@ -184,7 +187,7 @@ class MainViewModel(
                                 if (activeOrders.none { it.snCode == order.snCode }) {
                                     activeOrders.add(order.copy(orderNo = q.data?.orderNo ?: order.orderNo))
                                 }
-                                activeDeviceSnCodes.add(order.snCode)
+                                activeDeviceSnCodes += order.snCode
                                 saveOrder(order.snCode)
                             }
                             OrderVerification.ENDED -> clearActiveRecord(order.snCode)
@@ -208,6 +211,7 @@ class MainViewModel(
 
     // ── 扫码绑定 ──
     fun scanBind(snCode: String) {
+        if (isShowering || startDeviceJob?.isActive == true) return
         deviceLookupJob?.cancel()
         deviceLookupJob = lifeRequests.launch {
             try {
@@ -229,6 +233,7 @@ class MainViewModel(
                     PrefsHelper.addRecentDevice(recentDev)
                     recentDevices = PrefsHelper.getRecentDevices()
                     // 弹出设备详情
+                    isOwner = true
                     selectedDevice = info; showDeviceDetail = true
                     refreshDeviceStatus(info.snCode, info.projectId?.toString())
                 } else {
@@ -256,7 +261,7 @@ class MainViewModel(
             val q = NetworkModule.apiService.queryUsingSafe(snCode = snCode, auth = NetworkModule.authFields(overrideProjectId = pid))
             if (owner != PrefsHelper.loginCode || generation != accountGeneration || selectedDevice?.snCode != snCode || DeviceCommands.isBusy(snCode)) return
             if (q.errorCode == 307 || (q.success && q.data?.orderNo != null)) {
-                activeDeviceSnCodes.add(snCode)
+                activeDeviceSnCodes += snCode
                 isOwner = q.data?.isOwner == true
                 // 只有自己的订单才加入 activeOrders
                 if (isOwner && verifyOrder(q) == OrderVerification.ACTIVE && activeOrders.none { it.snCode == snCode }) {
@@ -267,8 +272,12 @@ class MainViewModel(
                         saveOrder(snCode)
                     }
                 }
-            } else isOwner = true
-        } catch (_: Exception) {}
+            } else if (q.success && q.data == null) {
+                activeDeviceSnCodes -= snCode
+                isOwner = true
+            }
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) {}
     }
 
     fun viewActiveOrder(order: ActiveOrder) {
@@ -333,6 +342,16 @@ class MainViewModel(
     }
 
     // ════════════════════════════════════════════
+    fun dismissDeviceStart(timedOut: Boolean = false) {
+        if (!isStartingShower) return
+        isStartingShower = false
+        if (!startSubmitted) {
+            // A rejected switch exits its wait via canSwitch and clears the saved attempt.
+            if (!isSwitchingWater) startDeviceJob?.cancel()
+            if (timedOut) toastMessage = "设备查询超时"
+        } else if (timedOut) toastMessage = "正在核对出水状态"
+    }
+
     fun startShower(resuming: ActiveOrder? = null, allowNewOrder: Boolean = resuming == null) {
         if (kickedOut || isStartingShower || isShowering || isStopping || startDeviceJob?.isActive == true) return
         val device = selectedDevice ?: return
@@ -345,13 +364,14 @@ class MainViewModel(
 
         if (!DeviceCommands.acquire(snCode)) { toastMessage = "该设备正在处理，请稍候"; return }
         isStartingShower = true
+        startSubmitted = false
         isSwitchingWater = false
         val session = ++deviceSessionGeneration
         val waterOwner = PrefsHelper.waterWidgetOwner
         val login = PrefsHelper.loginCode
         val canSwitch = { device.isDrinkingWater && allowNewOrder && isStartingShower &&
             deviceSessionGeneration == session && PrefsHelper.waterWidgetOwner == waterOwner && PrefsHelper.loginCode == login }
-        val showSwitch = { isSwitchingWater = true }
+        val showSwitch = { startSubmitted = false; isSwitchingWater = true }
         settlementJob?.cancel()
         startDeviceJob = viewModelScope.launch {
             try {
@@ -379,7 +399,7 @@ class MainViewModel(
                 val existing = DeviceCommands.afterWaterStop(waterOwner, snCode, canSwitch, showSwitch) {
                     deviceService.queryUsingSafe(snCode = snCode, auth = devAuth)
                 }
-                if (isSwitchingWater && !isStartingShower) return@launch
+                if (!isStartingShower) return@launch
                 val cachedOrder = resuming ?: PrefsHelper.getActiveOrders().find { it.snCode == snCode }
                 val status = verifyOrder(existing, cachedOrder?.orderNo)
                 if (!allowNewOrder && status == OrderVerification.ENDED) {
@@ -397,6 +417,7 @@ class MainViewModel(
                 }
                 if (status == OrderVerification.ACTIVE) {
                     val oNo = existing.data?.orderNo?.takeIf(String::isNotBlank)
+                        ?: cachedOrder?.orderNo?.takeIf(String::isNotBlank)
                     unverifiedOrders.removeAll { it.snCode == snCode }
                     if (activeOrders.none { it.snCode == snCode }) {
                         activeOrders.add(ActiveOrder(snCode, oNo.orEmpty(), device.displayName, device.macAddress, device.typeEmoji, device.withholdMoney, projectId = devPid))
@@ -428,6 +449,8 @@ class MainViewModel(
                     return@launch
                 }
                 val resp = DeviceCommands.afterWaterStop(waterOwner, snCode, canSwitch, showSwitch) {
+                    startSubmitted = true
+                    isSwitchingWater = false
                     deviceService.downRateSafe(snCode = snCode, auth = devAuth)
                 }
                 if (!resp.success) {
@@ -463,7 +486,9 @@ class MainViewModel(
                 }
             } finally {
                 if (deviceSessionGeneration == session) {
+                    if (!isShowering) showerSnCode = null
                     isStartingShower = false
+                    startSubmitted = false
                     isSwitchingWater = false
                 }
             }
@@ -482,8 +507,10 @@ class MainViewModel(
 
     private fun enterShowerState(orderNo: String?, snCode: String, device: DeviceInfo, autoDiscon: Int = 0) {
         sessionDevice = device
+        selectedDevice = device
+        showDeviceDetail = false
         currentOrderNo = orderNo; isShowering = true
-        activeDeviceSnCodes.add(snCode)
+        activeDeviceSnCodes += snCode
 
         val restoredRemaining = PrefsHelper.getAutoDisconRemain(snCode)
         autoDisConSec = restoredRemaining.takeIf { it > 0 } ?: autoDiscon
@@ -579,6 +606,7 @@ class MainViewModel(
 
         val startTime = PrefsHelper.getStartedAt(snCode)
         val order = activeOrders.find { it.snCode == snCode }
+        if (sessionDevice?.isDrinkingWater == true) DeviceCommands.recordWaterStop(PrefsHelper.waterWidgetOwner, snCode)
         val closingOrderNo = currentOrderNo.orEmpty()
         val project = order?.projectId ?: sessionDevice?.projectId?.toString()?.takeIf { it != "0" }
         val generation = deviceSessionGeneration
@@ -600,7 +628,7 @@ class MainViewModel(
     fun confirmAutoClose() {
         showAutoCloseDialog = false
         val snCode = showerSnCode ?: ""
-        finishShower(snCode, null, alreadyClosed = true)
+        finishShower(snCode, alreadyClosed = true)
         reloadDeviceOrders()
     }
 
@@ -655,7 +683,7 @@ class MainViewModel(
                 if (closedOk) {
                     val startTime = PrefsHelper.getStartedAt(snCode)  // 开阀时间戳，未开始时为 0
                     if (sessionDevice?.isDrinkingWater == true) DeviceCommands.recordWaterStop(PrefsHelper.waterWidgetOwner, snCode)
-                    finishShower(snCode, null)
+                    finishShower(snCode)
                     settlementJob = viewModelScope.launch {
                         val amount = queryDeviceSettlement(orderNo, devPid, startTime) { month ->
                             if (session == deviceSessionGeneration) deviceBills.markDirty(month)
@@ -684,15 +712,12 @@ class MainViewModel(
     }
 
     /** 完成停止流程：退出洗澡界面，清理状态，显示结算结果 */
-    private fun finishShower(snCode: String, consumed: Double?, alreadyClosed: Boolean = false) {
+    private fun finishShower(snCode: String, alreadyClosed: Boolean = false) {
         isShowering = false
         isStopping = false
 
-        if (!alreadyClosed) clearActiveRecord(snCode, onlyIfCurrent = true)
-
-        if (consumed != null) {
-            toastMessage = "已停止，本次消费 ¥%.2f".format(consumed)
-        } else {
+        if (!alreadyClosed) {
+            clearActiveRecord(snCode, onlyIfCurrent = true)
             toastMessage = "设备已确认停止，正在核对结算"
         }
 
@@ -712,13 +737,14 @@ class MainViewModel(
         stopDeviceJob?.cancel()
         settlementJob?.cancel()
         isStartingShower = false
+        startSubmitted = false
         isSwitchingWater = false
         isStopping = false
         showAutoCloseDialog = false
         lifeRequests.invalidate()
         refreshGeneration++; refreshJob?.cancel(); isRefreshing = false
         probeJob?.cancel()
-        candidateUseCode = ""; showDryerCodeModal = false; isRollingUseCode = false; remainUseCodeTimes = 20
+        candidateUseCode = ""; showDryerCodeModal = false; isRollingUseCode = false; savingUseCode = false; remainUseCodeTimes = 20
         orderVerificationJob?.cancel()
         isVerifyingOrders = false
         managersInitialized = false
@@ -743,7 +769,7 @@ class MainViewModel(
         lastDeviceName = ""; lastDeviceMac = ""; lastDeviceSnCode = ""; lastDeviceEmoji = "🚰"
         recentDevices = emptyList()
         activeOrders.clear()
-        activeDeviceSnCodes.clear()
+        activeDeviceSnCodes = emptySet()
         useCodeData = null
         walletInfo = null
     }
@@ -753,7 +779,7 @@ class MainViewModel(
         val local = activeOrders.find { it.snCode == snCode } ?: unverifiedOrders.find { it.snCode == snCode }
         activeOrders.removeAll { it.snCode == snCode }
         unverifiedOrders.removeAll { it.snCode == snCode }
-        activeDeviceSnCodes.remove(snCode)
+        activeDeviceSnCodes -= snCode
         if (onlyIfCurrent && stored != null && stored != local) return
         PrefsHelper.setStartedAt(snCode, 0L)
         PrefsHelper.clearAutoDiscon(snCode)
@@ -771,8 +797,14 @@ class MainViewModel(
         val saved = PrefsHelper.getActiveOrders().associateBy { it.snCode }
         val current = showerSnCode
         if (isShowering && !isStopping && !showAutoCloseDialog && current != null) {
-            val local = activeOrders.find { it.snCode == current }
-            if (saved[current] != local || local == null) {
+            val index = activeOrders.indexOfFirst { it.snCode == current }
+            val local = activeOrders.getOrNull(index)
+            val stored = saved[current]
+            if (local != null && local.orderNo.isBlank() && stored != null && stored.orderNo.isNotBlank() &&
+                local.copy(orderNo = stored.orderNo) == stored) {
+                activeOrders[index] = stored
+                currentOrderNo = stored.orderNo
+            } else if (stored != local || local == null) {
                 onAutoClose(current)
                 return
             }
@@ -781,7 +813,7 @@ class MainViewModel(
         unverifiedOrders.removeAll { it.snCode != current && saved[it.snCode] != it }
         val known = (activeOrders + unverifiedOrders).map { it.snCode }.toSet()
         unverifiedOrders.addAll(saved.values.filter { it.snCode !in known })
-        activeDeviceSnCodes.retainAll(saved.keys)
+        activeDeviceSnCodes = activeDeviceSnCodes.intersect(saved.keys)
         if (unverifiedOrders.isNotEmpty()) cleanInactiveOrders()
     }
 
@@ -807,7 +839,7 @@ class MainViewModel(
         deviceBills.clear()
         lifeRequests.invalidate()
         walletInfo = null; useCodeData = null
-        candidateUseCode = ""; showDryerCodeModal = false; isRollingUseCode = false
+        candidateUseCode = ""; showDryerCodeModal = false; isRollingUseCode = false; savingUseCode = false
         refreshWallet(); loadUseCode()
     }
 
@@ -836,59 +868,60 @@ class MainViewModel(
         }.also { walletJob = it }
     }
 
+    private var useCodeJob: Job? = null
+    var savingUseCode by mutableStateOf(false)
+        private set
+
+    private fun showUseCode(data: UseCodeData) {
+        useCodeData = data
+        PrefsHelper.useCode = data.useCode.orEmpty()
+        PrefsHelper.useCodeStatus = data.useCodeStatus == 1
+        if (PrefsHelper.useCodeLastConfirmedAt != 0L) PrefsHelper.useCodeLastConfirmedAt = 0L
+        if (data.remainTimes in 0..20) remainUseCodeTimes = data.remainTimes
+    }
+
     fun loadUseCode(): Job {
+        useCodeJob?.takeIf { it.isActive }?.let { return it }
         return lifeRequests.launch {
             try {
-                val resp = request { NetworkModule.apiService.getUseCodeSafe() }
-                if (resp.success && resp.data != null) {
-                    val remoteCode = resp.data.useCode
-                    // 服务端是使用码的唯一真实来源。旧版本曾用本地保护标记
-                    // 覆盖服务端返回值，会把“看起来成功”的旧码一直留在界面上。
-                    useCodeData = resp.data
-                    if (remoteCode.isNotEmpty()) {
-                        PrefsHelper.useCode = remoteCode
-                        PrefsHelper.useCodeStatus = resp.data.useCodeStatus == 1
-                    }
-                    // 清理旧版本用于掩盖同步失败的本地保护标记。
-                    if (PrefsHelper.useCodeLastConfirmedAt != 0L) {
-                        PrefsHelper.useCodeLastConfirmedAt = 0L
-                    }
-                    if (resp.data.remainTimes in 0..20) {
-                        remainUseCodeTimes = resp.data.remainTimes
-                    }
-                }
+                val resp = request { deviceService.getUseCodeSafe() }
+                if (resp.success && resp.data != null) showUseCode(resp.data)
             } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) {}
+        }.also { useCodeJob = it }
+    }
+
+    private fun changeUseCode(block: suspend AccountRequests.Request.() -> Unit) {
+        if (savingUseCode || isRollingUseCode) return
+        useCodeJob?.cancel()
+        useCodeJob = lifeRequests.launch {
+            savingUseCode = true
+            try {
+                block()
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { toastMessage = "网络请求失败，请检查网络" }
+            finally { if (isCurrent) savingUseCode = false }
         }
     }
 
-    fun toggleUseCodeStatus(enabled: Boolean) {
-        lifeRequests.launch {
-            try {
-                val newStatus = if (enabled) 1 else 0
-                val resp = request { NetworkModule.apiService.updateUseCodeStatusSafe(newStatus, NetworkModule.authFields()) }
-                if (resp.success) {
-                    useCodeData = useCodeData?.copy(useCodeStatus = newStatus)
-                        ?: UseCodeData(useCode = PrefsHelper.useCode, useCodeStatus = newStatus)
-                    PrefsHelper.useCodeStatus = enabled
-                    toastMessage = if (enabled) "吹风机使用码已开启" else "吹风机使用码已关闭"
-                } else {
-                    toastMessage = resp.displayMessage.orEmpty().ifEmpty { "操作失败" }
-                }
-            } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) {
-                toastMessage = "网络请求失败，请检查网络"
-            }
-        }
+    fun toggleUseCodeStatus(enabled: Boolean) = changeUseCode {
+        val newStatus = if (enabled) 1 else 0
+        val resp = request { deviceService.updateUseCodeStatusSafe(newStatus, NetworkModule.authFields()) }
+        if (resp.success) {
+            useCodeData = useCodeData?.copy(useCodeStatus = newStatus)
+                ?: UseCodeData(useCode = PrefsHelper.useCode, useCodeStatus = newStatus)
+            PrefsHelper.useCodeStatus = enabled
+            toastMessage = if (enabled) "吹风机使用码已开启" else "吹风机使用码已关闭"
+        } else toastMessage = resp.displayMessage.orEmpty().ifEmpty { "操作失败" }
     }
 
     fun openDryerCodeModal() {
-        showDryerCodeModal = true
-        if (candidateUseCode.isEmpty()) {
-            if (remainUseCodeTimes > 0) {
-                rollNewUseCode()
-            } else {
-                candidateUseCode = PrefsHelper.useCode
-            }
+        if (savingUseCode) return
+        if (candidateUseCode.isEmpty() && remainUseCodeTimes <= 0) {
+            toastMessage = "今日抽选机会已用尽"
+            return
         }
+        showDryerCodeModal = true
+        if (candidateUseCode.isEmpty()) rollNewUseCode()
     }
 
     fun closeDryerCodeModal() {
@@ -897,7 +930,7 @@ class MainViewModel(
     }
 
     fun rollNewUseCode() {
-        if (isRollingUseCode) return
+        if (isRollingUseCode || savingUseCode) return
         if (remainUseCodeTimes <= 0) {
             toastMessage = "今日抽选机会已用尽"
             return
@@ -905,7 +938,7 @@ class MainViewModel(
         lifeRequests.launch {
             isRollingUseCode = true
             try {
-                val resp = request { NetworkModule.apiService.generateUseCodeSafe(NetworkModule.authFields()) }
+                val resp = request { deviceService.generateUseCodeSafe(NetworkModule.authFields()) }
                 if (resp.success && resp.data != null) {
                     if (resp.data.useCode.isNotEmpty()) {
                         candidateUseCode = resp.data.useCode
@@ -928,56 +961,36 @@ class MainViewModel(
 
     fun confirmUseCandidateCode() {
         val codeToUse = candidateUseCode.trim().ifEmpty { return }
-        lifeRequests.launch {
-            try {
-                // generate 只生成候选码；必须调用 set 才会把候选码写入当前账户。
-                val auth = NetworkModule.authFields()
-                val setResp = request { NetworkModule.apiService.setUseCodeSafe(
-                    useCode = codeToUse,
-                    auth = auth
-                ) }
-                if (!setResp.success) {
-                    toastMessage = setResp.displayMessage.orEmpty().ifEmpty { "设置新码失败" }
-                    return@launch
-                }
-
-                // “确认使用”同时保证使用码处于开启状态。
-                val statusResp = request { NetworkModule.apiService.updateUseCodeStatusSafe(1, auth) }
-                if (!statusResp.success) {
-                    toastMessage = statusResp.displayMessage.orEmpty().ifEmpty { "新码已设置，但启用失败" }
-                    return@launch
-                }
-
-                // 回读服务端，只有当前生效码与候选码一致时才更新本地界面。
-                var confirmedData: UseCodeData? = null
-                for (attempt in 0 until 3) {
-                    val latestResp = request { NetworkModule.apiService.getUseCodeSafe() }
-                    if (latestResp.success && latestResp.data?.useCode == codeToUse) {
-                        confirmedData = latestResp.data
-                        break
-                    }
-                    if (attempt < 2) delay(400L * (attempt + 1))
-                }
-                val serverData = confirmedData
-                if (serverData == null) {
-                    toastMessage = "服务器尚未同步新码，请稍后重试"
-                    return@launch
-                }
-
-                // 只有服务端回读到候选码后，才更新本地显示并关闭弹窗。
-                useCodeData = serverData
-                PrefsHelper.useCode = codeToUse
-                PrefsHelper.useCodeStatus = serverData.useCodeStatus == 1
-                PrefsHelper.useCodeLastConfirmedAt = 0L
-                if (serverData.remainTimes in 0..20) {
-                    remainUseCodeTimes = serverData.remainTimes
-                }
-                showDryerCodeModal = false
-                candidateUseCode = ""
-                toastMessage = "已成功更换并激活吹风机码"
-            } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) {
-                toastMessage = "激活新码网络异常，请检查网络"
+        changeUseCode {
+            val auth = NetworkModule.authFields()
+            val saved = request { deviceService.setUseCodeSafe(codeToUse, auth) }
+            if (!saved.success) {
+                toastMessage = saved.displayMessage.orEmpty().ifEmpty { "设置新码失败" }
+                return@changeUseCode
             }
+
+            // The previous code is obsolete even if enabling the new one fails.
+            useCodeData = null
+            PrefsHelper.useCode = ""
+            PrefsHelper.useCodeStatus = false
+            val enabled = request { deviceService.updateUseCodeStatusSafe(1, auth) }
+            var latest: UseCodeData? = null
+            for (attempt in 0 until 3) {
+                val response = request { deviceService.getUseCodeSafe() }
+                if (response.success && response.data?.useCode == codeToUse) {
+                    latest = response.data
+                    if (latest.useCodeStatus == 1 || !enabled.success) break
+                }
+                if (attempt < 2) delay(400L * (attempt + 1))
+            }
+            if (latest == null) {
+                toastMessage = "服务器尚未同步新码，请稍后重试"
+                return@changeUseCode
+            }
+            showUseCode(latest)
+            showDryerCodeModal = false
+            candidateUseCode = ""
+            toastMessage = if (latest.useCodeStatus == 1) "已成功更换并激活吹风机码" else "新码已设置，当前未开启"
         }
     }
 
@@ -998,7 +1011,7 @@ class MainViewModel(
     private fun syncProjectAccounts(): Job = lifeRequests.launch {
         try {
             val owner = PrefsHelper.loginCode
-            val response = request { NetworkModule.apiService.getUserProjectsSafe() }
+            val response = request { deviceService.getUserProjectsSafe() }
             if (response.success && !response.data.isNullOrEmpty()) {
                 val accounts = response.data.associate { it.projectId.toString() to it.accountId.toString() }
                 NetworkModule.saveProjectAccounts(owner, accounts)

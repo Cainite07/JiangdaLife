@@ -182,7 +182,7 @@ class WaterWidgetControlService : Service() {
 
     private fun watchOrder(command: Command) {
         val (id, hot, owner, sn) = command
-        val order = PrefsHelper.getActiveOrders().firstOrNull { it.snCode == sn } ?: return
+        var order = PrefsHelper.getActiveOrders().firstOrNull { it.snCode == sn } ?: return
         val login = PrefsHelper.loginCode
         val startedAt = PrefsHelper.getStartedAt(sn)
         val project = order.projectId ?: PrefsHelper.waterWidgetDevices(id).device(hot)?.projectId
@@ -193,12 +193,11 @@ class WaterWidgetControlService : Service() {
             PrefsHelper.getStartedAt(sn) == startedAt && PrefsHelper.getActiveOrders().any { it == order }
 
         val monitor = scope.launch(start = CoroutineStart.LAZY) {
-            var expectedOrder = order.orderNo
             try {
                 withTimeoutOrNull((monitorUntil - SystemClock.elapsedRealtime()).coerceAtLeast(0L)) {
                     monitorDeviceOrder(
                         drinkingWater = true, foreground = true, immediate = true,
-                        expectedOrderNo = { expectedOrder },
+                        expectedOrderNo = { order.orderNo },
                         current = ::current,
                         query = {
                             if (DeviceCommands.isBusy(sn)) null else {
@@ -206,7 +205,17 @@ class WaterWidgetControlService : Service() {
                                     ?.takeUnless { DeviceCommands.isBusy(sn) }
                             }
                         },
-                        onOrder = { expectedOrder = it },
+                        onOrder = { number ->
+                            if (order.orderNo.isBlank()) {
+                                val confirmed = order.copy(orderNo = number)
+                                if (PrefsHelper.writeDeviceOrder(sn, confirmed)) {
+                                    order = confirmed
+                                    DrinkingWaterWidget.clearFeedback(command)
+                                    revision.value++
+                                    DrinkingWaterWidget.refresh(this@WaterWidgetControlService)
+                                }
+                            }
+                        },
                         onEnded = {
                             if (clearRecord(sn, ::current)) {
                                 DeviceCommands.recordWaterStop(owner, sn)
