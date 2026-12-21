@@ -1,11 +1,11 @@
 {
-  "versionCode": 51,
-  "versionName": "1.6.0",
-  "releaseDate": "2026-12-16",
-  "title": "江大生活 · Jiangda Life v1.6.0",
-  "changelog": "· 修复教务课表中多门课合并在同一格、起始节次不同时，整张课表无法导入的问题。每门课按各自的节次和周次显示。\n· 桌面「今日课表」可上下滑动查看剩余课程，上下课时自动更新。当天课程全部结束后显示「今天没有课啦」，点击小组件可直接进入课表。\n· 改进京江楼教室简称的识别，让课表和小组件使用对应的作息时间。\n· 加快首次打开账单的速度。应用启动后在后台预读本地缓存，优先显示上次查看的月份和上月对比数据，仍可下拉刷新。",
-  "downloadUrl": "https://github.com/Cainite07/JiangdaLife/releases/download/v1.6.0/JiangdaLife-1.6.0.apk",
+  "versionCode": 52,
+  "versionName": "1.6.1",
+  "releaseDate": "2026-12-21",
+  "title": "江大生活 · Jiangda Life v1.6.1",
+  "changelog": "· 宿舍电费改为按整数度购买。提交订单前会再次核对电量、学校单价和应付金额。\n· 微信付款后分别核对支付和电费入账结果。学校确认入账后，应用才会显示「电费已入账」。\n· 已付款但入账失败或仍待确认时，电费页会保留原订单，显示学校提供的失败原因。可随时再次核对，无需重复付款。",
+  "downloadUrl": "https://github.com/Cainite07/JiangdaLife/releases/download/v1.6.1/JiangdaLife-1.6.1.apk",
   "mirrors": [
-    "https://gitee.com/cainite/JiangdaLife/releases/download/v1.6.0/JiangdaLife-1.6.0.apk"
+    "https://gitee.com/cainite/JiangdaLife/releases/download/v1.6.1/JiangdaLife-1.6.1.apk"
   ]
 }
