@@ -21,6 +21,8 @@ import android.webkit.*
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -80,6 +82,7 @@ class SchoolActivity : ComponentActivity() {
     private var electricDorm: Dorm? = null
     private var quantity = ""
     private var electricQuote: JSONObject? = null
+    private var electricPrice = ""
     private var electricReview by mutableStateOf(false)
     private var electricNotice = ""
 
@@ -147,12 +150,12 @@ class SchoolActivity : ComponentActivity() {
                             electricDorm?.let { dorm ->
                                 ElectricRechargeReview(dorm, quantity, fen, electricNotice, ::submitElectric)
                             }
-                        } else Column(Modifier.fillMaxWidth().padding(24.dp)) {
+                        } else Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(24.dp)) {
                             if (fen > 0) Text("¥ ${Money.yuan(fen)}", fontSize = 32.sp, modifier = Modifier.padding(top = 30.dp, bottom = 20.dp))
                             Text(stage, fontSize = 15.sp, lineHeight = 25.sp)
                             if (!failure && (!handedToWechat || reconciling)) LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 22.dp))
-                            if (failure || handedToWechat) Button(onClick = ::close, modifier = Modifier.padding(top = 24.dp)) { Text("返回卡包核对余额") }
-                            if (handedToWechat && !paymentConfirmed && !reconciling) TextButton(onClick = ::reconcilePayment) { Text("再次核对支付结果") }
+                            if (failure || handedToWechat) Button(onClick = ::close, modifier = Modifier.padding(top = 24.dp)) { Text(if (electric) "返回电费页" else "返回卡包核对余额") }
+                            if (handedToWechat && !paymentConfirmed && !reconciling) TextButton(onClick = ::reconcilePayment) { Text(if (electric) "核对支付与入账" else "再次核对支付结果") }
                         }
                     }
                 }
@@ -162,11 +165,14 @@ class SchoolActivity : ComponentActivity() {
         else when {
             account.isBlank() || account != session.paymentAccount -> fail("请返回卡包，重新确认付款账户")
             session.pendingCheckout.isNotBlank() && !session.ownsPendingPayment -> fail("无法确认原订单所属校园卡，请先核对学校流水")
-            paymentConfirmed -> if (!electric) close() else { stage = PaymentPolicy.message(PaymentState.PAID); handedToWechat = true }
-            electric && session.pendingKind == "electric" && session.pendingOrderId.isNotBlank() -> { creationStarted = true; prepareElectric() }
+            paymentConfirmed -> if (!electric) close() else { stage = PaymentPolicy.message(PaymentState.CREDITED); handedToWechat = true }
+            electric && session.pendingKind == "electric" && session.pendingOrderId.isNotBlank() -> {
+                creationStarted = true
+                if (handedToWechat || !session.canResumeElectric) handedToWechat = true else prepareElectric()
+            }
             Navigation.checkout(session.pendingCheckout) -> { creationStarted = true; browser.loadUrl(session.pendingCheckout) }
             session.pendingCheckout.isNotBlank() || creationStarted -> fail("上次充值的状态尚不确定，已停止重复创建订单。请先核对学校充值记录。")
-            electric && electricDorm != null && fen > 0 && session.hasSession && quantity.matches(Regex("[0-9]{1,5}(\\.[0-9]{1,2})?")) -> prepareElectric()
+            electric && electricDorm != null && fen > 0 && session.hasSession && ElectricPolicy.validQuantity(quantity) -> prepareElectric()
             electric || fen <= 0 || account.isBlank() || !session.hasSession -> fail("充值信息不完整，请返回卡包重新确认")
             else -> prepareRecharge()
         }
@@ -501,8 +507,9 @@ class SchoolActivity : ComponentActivity() {
               const id=String(c.orderid||sessionStorage.getItem('orderid')||'');if(!id)return {state:'wait'};
               if(${quote(savedOrder)}&&id!==${quote(savedOrder)})return {state:'mismatch'};
               if(!c.orders||!c.orders.orderid&&!c.orders.tranamt)return {state:'wait'};
-              if(Number(c.orders.status)===1)return {state:'paid',id};
+              if(c.orders.orderid&&String(c.orders.orderid)!==id)return {state:'mismatch'};
               if(Number(c.orders.tranamt).toFixed(2)!==${quote(Money.yuan(fen))})return {state:'mismatch'};
+              if(String(c.orders.status)!=='0')return {state:'check',id};
               const methods=c.pay.filter(x=>String(x.remark||'').includes('weixin')||x.name==='微信');if(!methods.length)return {state:'wait'};if(methods.length!==1)return {state:'unsupported'};
               if(!c.payment||c.payment.payid!==methods[0].payid){c.change(methods[0].payid,methods[0].name);return {state:'wait',id}}return {state:'cashier',id};}
             if(${quote(savedOrder)}){const root=document.querySelector('#app')?.__vue__;if(!root?.${'$'}router)return {state:'wait'};if(!window.__mudResume){window.__mudResume=true;sessionStorage.setItem('orderid',${quote(savedOrder)});root.${'$'}router.replace({name:'confirmPay'})}return {state:'wait'}}
@@ -516,6 +523,8 @@ class SchoolActivity : ComponentActivity() {
             const expected=${quote(Money.yuan(fen))};
             const qty=${quote(quantity)};
             const amountMatches=()=> {
+              if(!/^[1-9][0-9]{0,4}$/.test(qty)||!(Number(priceOverride||schoolPrice)>0))return false;
+              if(String(p.feeitem?.feeitemid)!=='408'||(!priceOverride&&p.feeitem.price!==schoolPrice))return false;
               p.${'$'}set(p.isEleric,'unitPrice',priceOverride||schoolPrice);
               p.getEnterCount(qty);
               const amount=Number(p.paytotal.number);
@@ -538,7 +547,7 @@ class SchoolActivity : ComponentActivity() {
               p.placeOrder();
               return true;
             };
-            return {state:'ready'};})()
+            return {state:'ready',price:String(priceOverride||schoolPrice)};})()
         """.trimIndent()
         browser.evaluateJavascript(expression) { raw ->
             if (failure || handedToWechat || !active || isFinishing || isDestroyed || payStarted || electricReview) return@evaluateJavascript
@@ -548,14 +557,23 @@ class SchoolActivity : ComponentActivity() {
             when (r?.optString("state")) {
                 "wait" -> handler.postDelayed(::electricTick, 500)
                 "ready" -> {
+                    electricPrice = r.optString("price")
+                    if (!ElectricPolicy.validOrder(quantity, electricPrice, fen)) {
+                        fail("电量或电价已变化，请返回重新核对。尚未创建订单。")
+                        return@evaluateJavascript
+                    }
                     electricReview = true
                     handler.removeCallbacksAndMessages(null)
                 }
                 "cashier" -> {
+                    if (!session.canResumeElectric || session.pendingOrderId != id || session.pendingFen != fen) {
+                        fail("电费原订单需要核对，已停止跳转微信。")
+                        return@evaluateJavascript
+                    }
                     payStarted = true; stage = "正在打开微信，请核对宿舍和金额…"
                     browser.evaluateJavascript("(()=>{const q=[document.querySelector('#app')?.__vue__];while(q.length){const v=q.shift();if(!v)continue;if(typeof v.toPay==='function'&&Array.isArray(v.pay)&&v.orders){if(v.isLoading)return false;v.toPay();return true}q.push(...(v.${'$'}children||[]))}return false})()", null)
                 }
-                "paid" -> { handedToWechat = true; reconcilePayment() }
+                "check" -> { handedToWechat = true; reconcilePayment() }
                 else -> fail("学校返回的宿舍、金额或支付方式需要重新核对，已停止提交")
             }
         }
@@ -563,7 +581,7 @@ class SchoolActivity : ComponentActivity() {
 
     private fun submitElectric() {
         if (!electricReview || failure || creationStarted || !active) return
-        if (!session.beginPayment(account, "electric", fen)) {
+        if (!session.beginPayment(account, "electric", fen, quantity, electricPrice)) {
             fail("无法保存当前账户的订单，请先核对已有订单")
             return
         }
@@ -620,25 +638,20 @@ class SchoolActivity : ComponentActivity() {
     private fun reconcilePayment() {
         if (!active || paymentConfirmed || reconciliationJob?.isActive == true) return
         val record = PendingPayment.capture(session) ?: run { stage = "暂未取得可核对的原订单，充值记录已保留"; return }
-        failure = false; reconciling = true; stage = "正在向学校核对支付结果…"
+        failure = false; reconciling = true; stage = if (electric) "正在核对支付和电费入账结果…" else "正在向学校核对支付结果…"
         reconciliationJob = lifecycleScope.launch {
             try {
-                var result = PaymentState.UNKNOWN
-                for (wait in listOf(0L, 1500L, 3000L, 5000L)) {
-                    delay(wait)
-                    if (!active || !record.matches(session)) return@launch
-                    result = api.pendingPaymentStatus(record)
-                    if (result != PaymentState.AWAITING) break
-                }
-                if (!active || !record.matches(session)) return@launch
-                stage = PaymentPolicy.message(result)
-                if (result == PaymentState.PAID) {
-                    session.clearPending()
+                val result = api.reconcilePayment(session, record) ?: return@launch
+                if (!active) return@launch
+                stage = result.message
+                if (result.confirmed) {
                     paymentConfirmed = true
                     if (!electric) close()
                 }
             } catch (e: kotlinx.coroutines.CancellationException) { throw e }
-            catch (_: Exception) { stage = "暂时无法向学校确认支付，原订单已保留，可稍后再次核对" }
+            catch (_: Exception) {
+                stage = session.pendingElectricEntry?.message ?: "暂时无法向学校确认支付，原订单已保留，可稍后再次核对"
+            }
             finally { reconciling = false }
         }
     }

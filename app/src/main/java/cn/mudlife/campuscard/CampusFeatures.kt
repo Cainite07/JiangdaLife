@@ -67,10 +67,13 @@ object ElectricPolicy {
     fun validSelection(level: Int, fields: Map<String, String>) =
         level in 0..keys.size && fields.keys == keys.take(level).toSet() &&
             fields.values.all { it.isNotBlank() && it.length <= 200 }
+    private val wholeUnits = Regex("[1-9][0-9]{0,4}")
+    fun validQuantity(quantity: String) = wholeUnits.matches(quantity)
+    fun validOrder(quantity: String, price: String, fen: Long) = fen > 0 && cost(quantity, price) == fen
     fun cost(quantity: String, price: String): Long? = runCatching {
-        if (!quantity.matches(Regex("[0-9]{1,5}(\\.[0-9]{1,2})?"))) return null
+        if (!validQuantity(quantity)) return null
         val q = BigDecimal(quantity); val p = BigDecimal(price)
-        if (q.signum() <= 0 || p.signum() <= 0) return null
+        if (p.signum() <= 0) return null
         q.multiply(p).movePointRight(2).setScale(0, RoundingMode.HALF_UP).longValueExact().takeIf { it > 0 }
     }.getOrNull()
 }

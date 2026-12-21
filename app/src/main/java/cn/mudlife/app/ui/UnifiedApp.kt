@@ -280,7 +280,8 @@ fun UnifiedApp(life: MainViewModel, campus: CampusViewModel, timetableRequest: I
         containerColor = AppColors.Background,
         snackbarHost = {
             SnackbarHost(snackbar) { data ->
-                if (data.visuals.message == PaymentPolicy.message(PaymentState.PAID)) {
+                if (data.visuals.message == PaymentPolicy.message(PaymentState.PAID) ||
+                    data.visuals.message == PaymentPolicy.message(PaymentState.CREDITED)) {
                     PaymentConfirmationNotice(data.visuals.message)
                 } else {
                     Snackbar(data)
@@ -325,7 +326,7 @@ fun UnifiedApp(life: MainViewModel, campus: CampusViewModel, timetableRequest: I
                 page == "electric" || page == "recharge" -> Column(Modifier.fillMaxSize().padding(horizontal = 24.dp)) {
                     PageTitle(if (page == "electric") "电费" else "校园卡充值", back = back, padded = false)
                     if (!campus.hasSession || campus.needsLogin) SchoolLogin(loginSchool)
-                    else if (page == "electric") ElectricPage(campus) { dorm, quantity, fen ->
+                    else if (page == "electric") ElectricPage(campus, showPending = { pending = true }) { dorm, quantity, fen ->
                         if (campus.session.pendingCheckout.isNotBlank()) pending = true
                         else school.launch(Intent(activity, SchoolActivity::class.java).putExtra("mode", "electric")
                             .putExtra("dorm", dorm.toJson().toString()).putExtra("quantity", quantity).putExtra("fen", fen)
@@ -459,15 +460,56 @@ fun UnifiedApp(life: MainViewModel, campus: CampusViewModel, timetableRequest: I
         onSmsSubmit = life.logistics::smsLoginQzhq,
         onSendSms = life.logistics::sendQzhqSmsCode
     )
-    if (pending) AlertDialog(onDismissRequest = { pending = false }, title = { Text("有待核对的充值") }, text = {
-        Column {
-            Text(if (campus.session.ownsPendingPayment) "继续原订单，避免重复充值。" else "请切回原校园卡。旧版未记录所属卡的订单，请在学校流水核对后清除。")
-            TextButton(enabled = campus.session.ownsPendingPayment, onClick = { tap(); campus.checkPendingPayment(); pending = false }) { Text("查询支付结果") }
-            TextButton(onClick = { tap(); campus.session.clearPending(); pending = false }) { Text("我已核对，清除本机记录") }
-        }
-    }, confirmButton = { TextButton(enabled = campus.session.ownsPendingPayment, onClick = { tap(); pending = false; school.launch(Intent(activity, SchoolActivity::class.java)
-        .putExtra("mode", if (campus.session.pendingKind == "electric") "electric" else "payment")) }) { Text("继续原订单") } },
-        dismissButton = { TextButton(onClick = { tap(); pending = false }) { Text("返回") } })
+    if (pending) {
+        val session = campus.session
+        val entry = campus.pendingElectricEntry
+        val electric = session.pendingKind == "electric"
+        val owned = session.ownsPendingPayment
+        val canContinue = owned && (!electric || session.canResumeElectric)
+        val checking = campus.paymentChecking
+        var confirmClear by remember { mutableStateOf(false) }
+        if (session.pendingCheckout.isBlank()) {
+            LaunchedEffect(Unit) { pending = false }
+        } else AlertDialog(
+            onDismissRequest = { pending = false },
+            title = { Text(if (confirmClear) "确认已处理这笔电费？" else if (electric) "电费订单" else "有待核对的充值") },
+            text = {
+                Column {
+                    when {
+                        confirmClear -> Text("请先确认已补电或退款。清除本机记录不会撤销学校订单，也不会发起退款。")
+                        !owned -> Text("请切回原校园卡。旧版未记录所属卡的订单，请在学校流水核对后清除。")
+                        electric -> {
+                            Text(entry?.message ?: "请先核对原订单，避免重复充值。")
+                            Text("金额 ¥ " + Money.yuan(session.pendingFen), modifier = Modifier.padding(top = 12.dp))
+                            if (session.pendingOrderId.isNotBlank()) Text("订单号 " + session.pendingOrderId)
+                        }
+                        else -> Text("继续原订单，避免重复充值。")
+                    }
+                    if (!confirmClear) {
+                        if (canContinue) TextButton(enabled = !checking, onClick = {
+                            tap(); pending = false
+                            school.launch(Intent(activity, SchoolActivity::class.java)
+                                .putExtra("mode", if (electric) "electric" else "payment"))
+                        }) { Text("继续原订单") }
+                        TextButton(enabled = !checking && session.canDismissPending, onClick = {
+                            tap()
+                            if (entry != null) confirmClear = true
+                            else { campus.dismissPendingOrder(); pending = false }
+                        }) { Text("我已核对，清除本机记录") }
+                    }
+                }
+            },
+            confirmButton = {
+                if (confirmClear) TextButton(enabled = !checking && owned, onClick = {
+                    tap(); campus.dismissPendingOrder(); pending = false
+                }) { Text("已处理，清除记录") }
+                else TextButton(enabled = !checking && owned && PendingPayment.capture(session) != null, onClick = {
+                    tap(); campus.checkPendingPayment(manual = true); pending = false
+                }) { Text(if (checking) "正在核对…" else if (electric) "核对支付与入账" else "查询支付结果") }
+            },
+            dismissButton = { TextButton(onClick = { tap(); pending = false }) { Text("返回") } }
+        )
+    }
     if (logout.isNotEmpty()) AlertDialog(onDismissRequest = { logout = "" }, title = { Text("退出${when (logout) { "school" -> "学校"; "logistics" -> "后勤"; else -> "趣智校园" }}账号？") },
         text = { Text(if (life.isShowering && logout == "life") "退出不会停止当前出水。" else "下次使用该账号需要重新登录。") },
         confirmButton = { TextButton(onClick = { tap()

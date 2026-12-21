@@ -36,6 +36,13 @@ class CampusViewModel(app: Application) : AndroidViewModel(app) {
     fun rechargeShown() { returnHomeAfterRecharge = false }
     fun dismissPaymentNotice() { paymentNotice = null }
     var paymentChecking by mutableStateOf(false); private set
+    var pendingElectricEntry by mutableStateOf(session.pendingElectricEntry); private set
+    fun dismissPendingOrder() {
+        if (paymentChecking || !session.canDismissPending) return
+        session.clearPending()
+        pendingElectricEntry = null
+        paymentNotice = null
+    }
     private var paymentJob: Job? = null
     private var lastPaymentCheck = 0L
     var billBusy by mutableStateOf(false); private set
@@ -133,6 +140,7 @@ class CampusViewModel(app: Application) : AndroidViewModel(app) {
                 val account = card?.account.orEmpty()
                 if (!session.selectAccount(requestToken, account, card)) return@launch
                 config = freshConfig; cards = freshCards; selected = account
+                pendingElectricEntry = session.pendingElectricEntry
                 if (previousAccount != selected) { resetBills(); billMonth = BillPeriodPolicy.restore(session.billPeriod); resetElectric() }
                 favorites = readFavorites()
                 hasSession = true; needsLogin = false; error = null; updatedAt = System.currentTimeMillis()
@@ -157,11 +165,13 @@ class CampusViewModel(app: Application) : AndroidViewModel(app) {
             resetElectric()
             busy = false; authenticatedToken = session.token
         }
+        pendingElectricEntry = session.pendingElectricEntry
         hasSession = session.hasSession; needsLogin = false
         if (!paymentConfirmed) refresh()
     }
     fun selectCard(account: String) {
         if (!session.selectAccount(authenticatedToken, account, cards.find { it.account == account })) return
+        pendingElectricEntry = session.pendingElectricEntry
         selected = account; hideCode(); methods = emptyList()
         resetBills(); billMonth = BillPeriodPolicy.restore(session.billPeriod); favorites = readFavorites(); resetElectric()
     }
@@ -175,31 +185,33 @@ class CampusViewModel(app: Application) : AndroidViewModel(app) {
         foreground = true
         if (codeVisible && hasSession && !needsLogin) generateCode()
         if (hasSession) refreshVisibleBalance()
-        checkPendingPayment()
+        pendingElectricEntry = session.pendingElectricEntry
+        if (pendingElectricEntry?.state != PaymentState.ENTRY_FAILED) checkPendingPayment()
     }
-    fun checkPendingPayment() {
-        if (!foreground || !hasSession || paymentJob?.isActive == true || SystemClock.elapsedRealtime() - lastPaymentCheck < 5000) return
+    fun checkPendingPayment(manual: Boolean = false) {
+        if (!foreground || !hasSession || paymentJob?.isActive == true) return
+        if (!manual && SystemClock.elapsedRealtime() - lastPaymentCheck < 5000) return
         val payment = PendingPayment.capture(session) ?: return
         lastPaymentCheck = SystemClock.elapsedRealtime(); paymentChecking = true
         paymentJob = viewModelScope.launch {
             try {
-                var state = PaymentState.UNKNOWN
-                for (wait in listOf(0L, 1500L, 3000L, 5000L)) {
-                    delay(wait)
-                    if (!foreground || !payment.matches(session)) return@launch
-                    state = api.pendingPaymentStatus(payment)
-                    if (state != PaymentState.AWAITING) break
-                }
-                if (!payment.matches(session) || !foreground) return@launch
-                paymentNotice = PaymentPolicy.message(state)
-                if (state == PaymentState.PAID) { session.clearPending(); confirmedPayment(payment.kind) }
+                val result = api.reconcilePayment(session, payment) ?: return@launch
+                if (!foreground) return@launch
+                if (result.confirmed) confirmedPayment(payment.kind)
+                else paymentNotice = result.message
             } catch (e: kotlinx.coroutines.CancellationException) { throw e }
-            catch (e: Exception) { paymentNotice = featureFailure(e, "暂时无法核对支付，原订单已保留") }
-            finally { paymentChecking = false }
+            catch (e: Exception) {
+                if (payment.matches(session)) paymentNotice = session.pendingElectricEntry?.message
+                    ?: featureFailure(e, "暂时无法核对支付，原订单已保留")
+            } finally {
+                pendingElectricEntry = session.pendingElectricEntry
+                paymentChecking = false
+            }
         }
     }
     fun confirmedPayment(kind: String) {
-        paymentNotice = PaymentPolicy.message(PaymentState.PAID)
+        pendingElectricEntry = null
+        paymentNotice = PaymentPolicy.message(if (kind == "electric") PaymentState.CREDITED else PaymentState.PAID)
         val owner = session.paymentAccount
         if (owner.isNotBlank()) {
             if (owner != billsOwner) { resetBills(); billsOwner = owner }
@@ -523,7 +535,7 @@ class CampusViewModel(app: Application) : AndroidViewModel(app) {
     fun logout() {
         viewModelScope.coroutineContext.cancelChildren()
         busy = false; rulesBusy = false; authenticatedToken = ""
-        paymentJob?.cancel(); paymentNotice = null; paymentChecking = false; returnHomeAfterRecharge = false
+        paymentJob?.cancel(); paymentNotice = null; pendingElectricEntry = null; paymentChecking = false; returnHomeAfterRecharge = false
         resetBills()
         viewModelScope.launch { billArchive.clear() }
         favorites = emptyList(); resetElectric()

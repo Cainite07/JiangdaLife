@@ -29,22 +29,29 @@ import androidx.compose.ui.unit.sp
     }
 }
 
-@Composable internal fun ElectricPage(vm: CampusViewModel, pay: (Dorm, String, Long) -> Unit) {
+@Composable internal fun ElectricPage(vm: CampusViewModel, showPending: () -> Unit, pay: (Dorm, String, Long) -> Unit) {
     var picker by remember { mutableIntStateOf(-1) }
     var quantity by rememberSaveable { mutableStateOf("") }
+    var invalidQuantity by rememberSaveable { mutableStateOf(false) }
     val levels = listOf("校区", "区域", "楼栋", "房间")
     val result = vm.electricResult; val rules = vm.electricRules; val dorm = vm.dorm
     val price = result?.price ?: rules?.price.orEmpty()
-    val fen = ElectricPolicy.cost(quantity, price)
+    val fen = if (invalidQuantity) null else ElectricPolicy.cost(quantity, price)
     val minimum = maxOf(rules?.minFen ?: 1, result?.minFen ?: 1)
     val valid = !vm.electricBusy && vm.electricError == null && dorm != null && result != null && !result.blocked && rules != null && fen != null && fen in minimum..rules.maxFen && (result.fixedFen == null || result.fixedFen == fen)
     Refreshable(vm.electricBusy, vm::refreshElectric) {
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(20.dp)) {
+            vm.pendingElectricEntry?.let { entry ->
+                Paper {
+                    Text(entry.message, fontSize = 15.sp, lineHeight = 22.sp)
+                    TextButton(onClick = showPending) { Text("查看原订单") }
+                }
+            }
             if (vm.favorites.isNotEmpty()) {
                 Text("常用宿舍", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 vm.favorites.forEach { favorite ->
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        TextButton(onClick = { quantity = ""; vm.useDorm(favorite) }, enabled = !vm.electricBusy && vm.electricOptions[0].isNotEmpty(), modifier = Modifier.weight(1f)) { Text(favorite.title, maxLines = 2) }
+                        TextButton(onClick = { quantity = ""; invalidQuantity = false; vm.useDorm(favorite) }, enabled = !vm.electricBusy && vm.electricOptions[0].isNotEmpty(), modifier = Modifier.weight(1f)) { Text(favorite.title, maxLines = 2) }
                         IconButton(onClick = { vm.removeDorm(favorite) }) { Icon(Icons.Outlined.Close, "移除常用宿舍", Modifier.size(18.dp)) }
                     }
                 }
@@ -68,16 +75,30 @@ import androidx.compose.ui.unit.sp
                 if (result.blocked) Text(result.message, fontSize = 14.sp)
                 else Paper {
                     Text("购买电量", fontSize = 17.sp)
-                    OutlinedTextField(value = quantity, onValueChange = { if (it.length <= 8 && it.all { c -> c.isDigit() || c == '.' }) quantity = it }, label = { Text("电量（度）") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.fillMaxWidth().padding(top = 16.dp))
+                    OutlinedTextField(
+                        value = quantity,
+                        onValueChange = {
+                            // Don't turn a rejected decimal separator followed by a digit into a larger order.
+                            val appendingAfterError = invalidQuantity && quantity.isNotEmpty() && it.startsWith(quantity)
+                            invalidQuantity = appendingAfterError || (it.isNotEmpty() && !ElectricPolicy.validQuantity(it))
+                            if (!invalidQuantity) quantity = it
+                        },
+                        label = { Text("电量（整度）") },
+                        singleLine = true,
+                        isError = invalidQuantity,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.fillMaxWidth().padding(top = 16.dp)
+                    )
+                    if (invalidQuantity) Text("只支持正整数度数，请删除后重新输入", color = MaterialTheme.colorScheme.error, fontSize = 13.sp)
                     Row(Modifier.padding(vertical = 16.dp), verticalAlignment = Alignment.CenterVertically) { Text("¥ $price / 度", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f)); Text(fen?.let { "¥ ${Money.yuan(it)}" } ?: "—", fontSize = 25.sp) }
                     if (fen != null && !valid && rules != null) Text("缴费范围 ¥${Money.yuan(minimum)}–${Money.yuan(rules.maxFen)}" + (result.fixedFen?.let { "，学校指定 ¥${Money.yuan(it)}" } ?: ""), fontSize = 12.sp)
-                    Button(onClick = { if (dorm != null && fen != null) pay(dorm, quantity, fen) }, enabled = valid, modifier = Modifier.fillMaxWidth().height(48.dp), shape = RoundedCornerShape(12.dp)) { Text("下一步") }
+                    Button(onClick = { if (fen != null) pay(dorm, quantity, fen) }, enabled = valid && vm.pendingElectricEntry == null, modifier = Modifier.fillMaxWidth().height(48.dp), shape = RoundedCornerShape(12.dp)) { Text("下一步") }
                 }
             }
             Spacer(Modifier.height(16.dp))
         }
     }
-    if (picker >= 0) OptionPicker("选择${levels[picker]}", vm.electricOptions[picker], { picker = -1 }) { vm.chooseElectric(picker, it); picker = -1; quantity = "" }
+    if (picker >= 0) OptionPicker("选择${levels[picker]}", vm.electricOptions[picker], { picker = -1 }) { vm.chooseElectric(picker, it); picker = -1; quantity = ""; invalidQuantity = false }
 }
 @Composable internal fun ElectricRechargeReview(dorm: Dorm, quantity: String, fen: Long, notice: String, submit: () -> Unit) {
     var accepted by rememberSaveable(notice) { mutableStateOf(notice.isBlank()) }

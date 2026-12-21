@@ -70,9 +70,17 @@ class SessionPolicyTest {
     }
     @Test fun electricityUsesSchoolUnitPriceAndCentRounding() {
         assertEquals(5400L, ElectricPolicy.cost("100", "0.540"))
-        assertEquals(1L, ElectricPolicy.cost("0.01", "0.54"))
-        assertEquals(2L, ElectricPolicy.cost("0.03", "0.54"))
-        listOf("0", "-1", "1e2", "NaN", "1.001").forEach { assertNull(ElectricPolicy.cost(it, "0.54")) }
+        assertEquals(19980L, ElectricPolicy.cost("370", "0.54"))
+        assertEquals(20034L, ElectricPolicy.cost("371", "0.54"))
+        assertEquals(55L, ElectricPolicy.cost("1", "0.545"))
+        listOf("", "0", "00", "01", "-1", "1e2", "NaN", "1.001", "0.01", "370.4", "370.41",
+            "1.0", "1。2", " 2", "100000").forEach {
+            assertNull(it, ElectricPolicy.cost(it, "0.54"))
+            assertFalse(ElectricPolicy.validOrder(it, "0.54", 20002))
+        }
+        assertTrue(ElectricPolicy.validOrder("370", "0.54", 19980))
+        assertFalse(ElectricPolicy.validOrder("370", "0.54", 20002))
+        assertFalse(ElectricPolicy.validOrder("370", "0.55", 19980))
         assertNull(ElectricPolicy.cost("10", "0"))
     }
     @Test fun electricityAcceptsSchoolCampusIdsWithAnExactSelectionHierarchy() {

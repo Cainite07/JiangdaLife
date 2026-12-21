@@ -69,16 +69,20 @@ class SessionStore internal constructor(context: Context, open: (Context) -> Sha
     val ownsPendingPayment: Boolean get() = paymentAccount.isNotBlank() &&
         preferences?.getString("pending_account", null) == paymentAccount
 
-    fun beginPayment(account: String, kind: String, fen: Long): Boolean {
+    fun beginPayment(account: String, kind: String, fen: Long, quantity: String = "", price: String = ""): Boolean {
         val prefs = preferences ?: return false
         if (account.isBlank() || account != paymentAccount || pendingCheckout.isNotBlank()) return false
+        if (kind == "electric" && !ElectricPolicy.validOrder(quantity, price, fen)) return false
         return prefs.edit().putString("pending_account", account).putString("pending_kind", kind)
+            .putString("pending_quantity", quantity).putString("pending_price", price)
+            .remove("pending_entry_failed").remove("pending_entry_reason")
             .putLong("pending_fen", fen).putString("pending_order_id", "")
             .putString("pending_checkout", "creating").commit()
     }
 
     fun recordPaymentRoute(checkout: String, orderId: String) {
         val prefs = preferences ?: return
+        if (pendingKind == "electric" && pendingOrderId.isNotBlank() && pendingOrderId != orderId) return
         if (ownsPendingPayment) check(prefs.edit().putString("pending_checkout", checkout)
             .putString("pending_order_id", orderId).commit())
     }
@@ -102,7 +106,39 @@ class SessionStore internal constructor(context: Context, open: (Context) -> Sha
         get() = preferences?.getString("pending_kind", "card").orEmpty()
     val pendingOrderId: String
         get() = preferences?.getString("pending_order_id", "").orEmpty()
-    fun clearPending() { val prefs = preferences ?: return; check(prefs.edit().remove("pending_account").remove("pending_checkout").remove("pending_fen").remove("pending_kind").remove("pending_order_id").commit()) }
+    val canDismissPending: Boolean
+        get() = ownsPendingPayment || preferences?.getString("pending_account", null).isNullOrBlank()
+
+    val pendingElectricEntry: PaymentResult?
+        get() {
+            val prefs = preferences ?: return null
+            if (!ownsPendingPayment || pendingKind != "electric" || !prefs.contains("pending_entry_failed")) return null
+            return if (prefs.getBoolean("pending_entry_failed", false))
+                PaymentResult(PaymentState.ENTRY_FAILED, prefs.getString("pending_entry_reason", "").orEmpty())
+            else PaymentResult(PaymentState.ENTRY_PENDING)
+        }
+    val canResumeElectric: Boolean
+        get() = ownsPendingPayment && pendingKind == "electric" && pendingOrderId.isNotBlank() &&
+            pendingElectricEntry == null && ElectricPolicy.validOrder(
+                preferences?.getString("pending_quantity", "").orEmpty(),
+                preferences?.getString("pending_price", "").orEmpty(), pendingFen)
+
+    internal fun saveElectricEntry(payment: PendingPayment, result: PaymentResult) {
+        val prefs = preferences ?: return
+        if (payment.kind != "electric" || !payment.matches(this)) return
+        require(result.state == PaymentState.ENTRY_FAILED || result.state == PaymentState.ENTRY_PENDING)
+        val failed = result.state == PaymentState.ENTRY_FAILED
+        val previous = pendingElectricEntry
+        if (previous == result || (previous?.state == PaymentState.ENTRY_FAILED && result.reason.isBlank())) return
+        check(prefs.edit().putBoolean("pending_entry_failed", failed).putString("pending_entry_reason", result.reason).commit())
+    }
+
+    fun clearPending() {
+        val prefs = preferences ?: return
+        check(prefs.edit().remove("pending_account").remove("pending_checkout").remove("pending_fen")
+            .remove("pending_kind").remove("pending_order_id").remove("pending_quantity").remove("pending_price")
+            .remove("pending_entry_failed").remove("pending_entry_reason").commit())
+    }
     fun clearSchoolAuthentication() {
         val prefs = checkNotNull(preferences) { SCHOOL_STORAGE_UNAVAILABLE }
         synchronized(accountLock) {
